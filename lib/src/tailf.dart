@@ -1,17 +1,25 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import '../tailf.dart';
 
 final class TailFileBase implements TailFile {
+  static const _readChunkSize = 64 * 1024;
+
   final File file;
   final bool seekToEnd;
 
   late final StreamController<Uint8List> _controller =
-      StreamController<Uint8List>(onListen: _onListen, onCancel: _stop);
+      StreamController<Uint8List>(
+        onListen: _onListen,
+        onCancel: _stop,
+        onResume: _wake,
+      );
 
   StreamIterator<FileSystemEvent>? _events;
+  Completer<void>? _resume;
   RandomAccessFile? _randomAccessFile;
   Future<void>? _loopFuture;
   Future<void>? _stopFuture;
@@ -47,8 +55,21 @@ final class TailFileBase implements TailFile {
 
   Future<void> _stopImpl() async {
     _closed = true;
+    _wake();
     await _cancelEvents();
     await _loopFuture;
+  }
+
+  void _wake() {
+    final resume = _resume;
+    _resume = null;
+    resume?.complete();
+  }
+
+  Future<void> _waitIfPaused() async {
+    while (_controller.isPaused && !_closed) {
+      await (_resume ??= Completer<void>()).future;
+    }
   }
 
   Future<void> _cancelEvents() async {
@@ -78,12 +99,17 @@ final class TailFileBase implements TailFile {
 
   Future<void> _readAvailable(RandomAccessFile raf) async {
     final length = await raf.length();
-    final size = length - _position;
-    if (size <= 0 || _closed) return;
-    final bytes = await raf.read(size);
-    if (_closed || bytes.isEmpty) return;
-    _position += bytes.length;
-    _emit(bytes);
+    var remaining = length - _position;
+    while (remaining > 0 && !_closed) {
+      await _waitIfPaused();
+      if (_closed) return;
+      final chunkSize = min(remaining, _readChunkSize);
+      final bytes = await raf.read(chunkSize);
+      if (_closed || bytes.isEmpty) return;
+      _position += bytes.length;
+      remaining -= bytes.length;
+      _emit(bytes);
+    }
   }
 
   Future<void> _handleEvent(FileSystemEvent event) async {
