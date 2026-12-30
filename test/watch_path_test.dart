@@ -23,17 +23,17 @@ void main() {
 
     test('picks up pre-exiting files', () async {
       createFile(temp, 'foo-1234');
-      await Future.delayed(tiny);
+      await Future<void>.delayed(tiny);
       createFile(temp, 'bar-1234');
-      await Future.delayed(tiny);
+      await Future<void>.delayed(tiny);
       createFile(temp, 'foo-3245');
-      await Future.delayed(tiny);
+      await Future<void>.delayed(tiny);
 
       final stream = WatchPath().forPattern(temp, RegExp(r'foo-.*'));
       final emitted = <FileEvent>[];
       stream.listen((data) => emitted.add(data));
 
-      await Future.delayed(tiny);
+      await Future<void>.delayed(tiny);
 
       expect(emitted, hasLength(1));
       expect(emitted.first.existed, isTrue);
@@ -43,19 +43,19 @@ void main() {
     test('updates on new files created', () async {
       createFile(temp, 'foo-1234');
       createFile(temp, 'bar-1234');
-      await Future.delayed(tiny);
+      await Future<void>.delayed(tiny);
       createFile(temp, 'foo-3245');
-      await Future.delayed(tiny);
+      await Future<void>.delayed(tiny);
 
       final stream = WatchPath().forPattern(temp, RegExp(r'foo-.*'));
       final emitted = <FileEvent>[];
       stream.listen((data) => emitted.add(data));
 
-      await Future.delayed(tiny);
+      await Future<void>.delayed(tiny);
 
       createFile(temp, 'foo-6789');
 
-      await Future.delayed(tiny);
+      await Future<void>.delayed(tiny);
 
       expect(emitted, hasLength(2));
       expect(emitted.last.existed, isFalse);
