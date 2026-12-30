@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:path/path.dart' as p;
+
 /// Where [TailFile] positions its read cursor.
 enum TailPosition {
   /// The beginning of the file (byte `0`).
@@ -29,6 +31,15 @@ abstract class TailFile {
   /// [initialPosition] controls where reading starts: [TailPosition.end]
   /// (the default) tails only new writes, while [TailPosition.start] emits
   /// existing contents from byte `0` first.
+  ///
+  /// Symbolic links are resolved when tailing starts, and the resolved file's
+  /// parent directory is watched so log rotations (rename and recreate, delete
+  /// and recreate, or atomic rename onto the target) reopen and continue
+  /// tailing from byte `0`. Re-pointing the symlink itself is not followed.
+  /// Transient [FileSystemException]s while reopening a rotated replacement
+  /// are retried on subsequent events. Because `dart:io` does not expose file
+  /// inodes, multiple rotations occurring within a single event-processing
+  /// window may replay the newest replacement file.
   ///
   /// When the file shrinks in place below [position], [truncatePosition]
   /// controls whether reading restarts from byte `0` ([TailPosition.start],
@@ -66,6 +77,9 @@ final class _TailFile implements TailFile {
   final TailPosition initialPosition;
   final TailPosition truncatePosition;
   final TruncateCallback? onTruncate;
+
+  late final String _targetPath;
+  late final File _targetFile;
 
   late final StreamController<Uint8List> _controller =
       StreamController<Uint8List>(
@@ -158,6 +172,9 @@ final class _TailFile implements TailFile {
     }
   }
 
+  bool _matchesTarget(String? eventPath) =>
+      eventPath != null && p.equals(eventPath, _targetPath);
+
   Future<void> _readAvailable(RandomAccessFile raf) async {
     final length = await raf.length();
     var remaining = length - _position;
@@ -173,16 +190,43 @@ final class _TailFile implements TailFile {
     }
   }
 
-  Future<void> _handleEvent(FileSystemEvent event) async {
-    if (event is! FileSystemModifyEvent ||
-        event.path != file.path ||
-        !event.contentChanged) {
-      // On Windows, we receive updates for all files in the folder.
+  Future<void> _reopenAndRead() async {
+    if (_closed) return;
+    _position = 0;
+    final RandomAccessFile raf;
+    try {
+      raf = _randomAccessFile = await _targetFile.open();
+    } on FileSystemException {
       return;
     }
+    if (_closed) return;
+    await _readAvailable(raf);
+  }
 
+  Future<void> _handleRemoved() async {
     final raf = _randomAccessFile;
-    if (raf == null) return;
+    if (raf != null) {
+      try {
+        await _readAvailable(raf);
+      } on FileSystemException {
+        // Ignore read failures if the platform invalidated the removed handle.
+      }
+      await _closeFile();
+    }
+    _position = 0;
+  }
+
+  Future<void> _handleReplaced() async {
+    await _closeFile();
+    await _reopenAndRead();
+  }
+
+  Future<void> _handleModify() async {
+    final raf = _randomAccessFile;
+    if (raf == null) {
+      await _reopenAndRead();
+      return;
+    }
 
     final length = await raf.length();
     if (_closed) return;
@@ -200,6 +244,26 @@ final class _TailFile implements TailFile {
     await _readAvailable(raf);
   }
 
+  Future<void> _handleEvent(FileSystemEvent event) async {
+    switch (event) {
+      case FileSystemModifyEvent(:final path, :final contentChanged):
+        if (!contentChanged || !_matchesTarget(path)) return;
+        await _handleModify();
+      case FileSystemDeleteEvent(:final path):
+        if (!_matchesTarget(path)) return;
+        await _handleRemoved();
+      case FileSystemCreateEvent(:final path):
+        if (!_matchesTarget(path)) return;
+        await _handleReplaced();
+      case FileSystemMoveEvent(:final path, :final destination):
+        if (_matchesTarget(destination)) {
+          await _handleReplaced();
+        } else if (_matchesTarget(path)) {
+          await _handleRemoved();
+        }
+    }
+  }
+
   Future<void> _start() async {
     try {
       if (!await file.exists()) {
@@ -208,7 +272,12 @@ final class _TailFile implements TailFile {
       }
       if (_closed) return;
 
-      final raf = _randomAccessFile = await file.open();
+      _targetPath = p.normalize(await file.resolveSymbolicLinks());
+      if (_closed) return;
+      _targetFile = File(_targetPath);
+      final watchDir = Directory(p.dirname(_targetPath));
+
+      final raf = _randomAccessFile = await _targetFile.open();
       if (_closed) return;
 
       switch (initialPosition) {
@@ -220,10 +289,11 @@ final class _TailFile implements TailFile {
       }
       if (_closed) return;
 
-      final watchStream = Platform.isWindows
-          ? file.parent.watch(events: FileSystemEvent.modify)
-          : file.watch(events: FileSystemEvent.modify);
-      final events = _events = StreamIterator(watchStream);
+      // Watch the parent directory across all platforms so rotate-by-rename,
+      // delete+recreate, and atomic replace events stay visible.
+      final events = _events = StreamIterator(
+        watchDir.watch(events: FileSystemEvent.all),
+      );
       // Subscribe before the initial read so its events are buffered; ignore()
       // keeps an early watcher error from going unhandled if the read throws.
       final firstEvent = events.moveNext()..ignore();
@@ -238,7 +308,10 @@ final class _TailFile implements TailFile {
       }
       if (!_closed) {
         _emitError(
-          FileSystemException('File watcher ended unexpectedly', file.path),
+          FileSystemException(
+            'Directory watcher ended unexpectedly',
+            watchDir.path,
+          ),
         );
       }
     } catch (e, s) {
