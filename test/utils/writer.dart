@@ -4,9 +4,20 @@ import 'dart:io';
 void main() async {
   File? file;
   IOSink? sink;
+  RandomAccessFile? raf;
 
   void sendStatus(String status) {
     stdout.writeln(json.encode({'status': status}));
+  }
+
+  Future<void> closeHandles() async {
+    final currentSink = sink;
+    sink = null;
+    await currentSink?.close();
+
+    final currentRaf = raf;
+    raf = null;
+    await currentRaf?.close();
   }
 
   sendStatus('ready');
@@ -14,6 +25,7 @@ void main() async {
     if (json.decode(line) case final Map<String, Object?> cmd) {
       switch (cmd) {
         case {'cmd': 'open', 'data': final String filePath}:
+          await closeHandles();
           final opened = file = await File(filePath).create();
           sink = opened.openWrite(
             mode: cmd['flag'] == 'truncate' ? FileMode.write : FileMode.append,
@@ -21,8 +33,7 @@ void main() async {
           sendStatus('opened file $opened');
 
         case {'cmd': 'close'}:
-          await sink?.close();
-          sink = null;
+          await closeHandles();
           sendStatus('closed sink');
 
         case {'cmd': 'flush'}:
@@ -44,9 +55,23 @@ void main() async {
           activeSink.add(data);
           sendStatus('wrote(binary): $data');
 
+        case {
+          'cmd': 'rewrite64',
+          'file': final String filePath,
+          'data': final String encoded,
+        }:
+          await closeHandles();
+          final target = File(filePath);
+          final data = base64Decode(encoded);
+          raf = (await target.open(mode: FileMode.writeOnlyAppend))
+            ..setPositionSync(0)
+            ..writeFromSync(data)
+            ..truncateSync(data.length)
+            ..flushSync();
+          sendStatus('rewrote(binary): $data');
+
         case {'cmd': 'quit'}:
-          await sink?.close();
-          sink = null;
+          await closeHandles();
           sendStatus('quitting');
           exit(0);
 
@@ -55,5 +80,5 @@ void main() async {
       }
     }
   }
-  await sink?.close();
+  await closeHandles();
 }

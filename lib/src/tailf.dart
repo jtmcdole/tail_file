@@ -3,13 +3,69 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
-import '../tailf.dart';
+/// Where [TailFile] positions its read cursor.
+enum TailPosition {
+  /// The beginning of the file (byte `0`).
+  start,
 
-final class TailFileBase implements TailFile {
+  /// The current end of the file.
+  end,
+}
+
+/// Callback invoked when [TailFile] detects that the tailed file shrunk from
+/// [previousPosition] to [newLength].
+///
+/// If this callback throws, the error is forwarded to [TailFile.stream] and
+/// tailing stops.
+typedef TruncateCallback = void Function(int previousPosition, int newLength);
+
+/// Read a stream of bytes from a file as it is written to.
+abstract class TailFile {
+  /// The current position in the tailed file.
+  int get position;
+
+  /// Sets up tailing of [file].
+  ///
+  /// [initialPosition] controls where reading starts: [TailPosition.end]
+  /// (the default) tails only new writes, while [TailPosition.start] emits
+  /// existing contents from byte `0` first.
+  ///
+  /// When the file shrinks in place below [position], [truncatePosition]
+  /// controls whether reading restarts from byte `0` ([TailPosition.start],
+  /// the default) or jumps to the new end of file ([TailPosition.end]). If
+  /// provided, [onTruncate] is called with the previous position and new
+  /// length whenever a truncation is detected.
+  ///
+  /// Truncation detection compares the file's current length against
+  /// [position]; a truncate immediately followed by writes that grow the file
+  /// past [position] before the modify event is processed will not be detected
+  /// as a truncation.
+  factory TailFile(
+    File file, {
+    TailPosition initialPosition = TailPosition.end,
+    TailPosition truncatePosition = TailPosition.start,
+    TruncateCallback? onTruncate,
+  }) => _TailFile(
+    file,
+    initialPosition: initialPosition,
+    truncatePosition: truncatePosition,
+    onTruncate: onTruncate,
+  );
+
+  /// Stream of bytes as the file is written to.
+  Stream<Uint8List> get stream;
+
+  /// Stops tailing the file and cleans up any resources.
+  Future<void> close();
+}
+
+final class _TailFile implements TailFile {
   static const _readChunkSize = 64 * 1024;
 
   final File file;
-  final bool seekToEnd;
+  final TailPosition initialPosition;
+  final TailPosition truncatePosition;
+  final TruncateCallback? onTruncate;
 
   late final StreamController<Uint8List> _controller =
       StreamController<Uint8List>(
@@ -29,7 +85,12 @@ final class TailFileBase implements TailFile {
   int get position => _position;
   int _position = 0;
 
-  TailFileBase(this.file, {required this.seekToEnd});
+  _TailFile(
+    this.file, {
+    required this.initialPosition,
+    required this.truncatePosition,
+    required this.onTruncate,
+  });
 
   @override
   Stream<Uint8List> get stream => _controller.stream;
@@ -126,13 +187,14 @@ final class TailFileBase implements TailFile {
     final length = await raf.length();
     if (_closed) return;
     if (length < _position) {
-      // truncation - get a new raf and slurp data.
-      final oldRaf = raf;
-      print('trunc: $_position $length');
-      _position = 0;
-      _randomAccessFile = await file.open();
-      await oldRaf.close();
-      return;
+      onTruncate?.call(_position, length);
+      if (_closed) return;
+      _position = switch (truncatePosition) {
+        .start => 0,
+        .end => length,
+      };
+      await raf.setPosition(_position);
+      if (_closed) return;
     }
 
     await _readAvailable(raf);
@@ -149,9 +211,12 @@ final class TailFileBase implements TailFile {
       final raf = _randomAccessFile = await file.open();
       if (_closed) return;
 
-      if (seekToEnd) {
-        _position = await raf.length();
-        await raf.setPosition(_position);
+      switch (initialPosition) {
+        case .start:
+          _position = 0;
+        case .end:
+          _position = await raf.length();
+          await raf.setPosition(_position);
       }
       if (_closed) return;
 

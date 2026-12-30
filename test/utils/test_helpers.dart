@@ -60,6 +60,7 @@ final class LoneWriter {
   var _nextLine = Completer<String>();
 
   Future<int> get exitCode => _process!.exitCode;
+  int get pid => _process!.pid;
 
   Future<String> start() async {
     _process = await Process.start('dart', [
@@ -117,6 +118,17 @@ final class LoneWriter {
     _send(
       json.encode({
         'cmd': 'write64',
+        'data': base64.encode(utf8.encode(string)),
+      }),
+    );
+    return _logWriter(nextLine);
+  }
+
+  Future<String> rewrite(String file, String string) {
+    _send(
+      json.encode({
+        'cmd': 'rewrite64',
+        'file': file,
         'data': base64.encode(utf8.encode(string)),
       }),
     );
@@ -184,16 +196,31 @@ Future<T> withInterceptedFile<T>(
 
 final class DelegateRaf implements RandomAccessFile {
   final RandomAccessFile _inner;
+  final Future<void> Function()? onLengthBeforeReturn;
+  final void Function()? onSetPosition;
   final int? maxBytesPerRead;
 
-  DelegateRaf(this._inner, {this.maxBytesPerRead});
+  DelegateRaf(
+    this._inner, {
+    this.onLengthBeforeReturn,
+    this.onSetPosition,
+    this.maxBytesPerRead,
+  });
 
   @override
-  Future<int> length() => _inner.length();
+  Future<int> length() async {
+    final len = await _inner.length();
+    if (onLengthBeforeReturn != null) {
+      await onLengthBeforeReturn!();
+    }
+    return len;
+  }
 
   @override
-  Future<RandomAccessFile> setPosition(int position) =>
-      _inner.setPosition(position);
+  Future<RandomAccessFile> setPosition(int position) {
+    onSetPosition?.call();
+    return _inner.setPosition(position);
+  }
 
   @override
   Future<Uint8List> read(int count) {
@@ -212,15 +239,32 @@ final class DelegateRaf implements RandomAccessFile {
 final class InterceptFile implements File {
   final File _inner;
   final Future<bool> Function()? onExists;
+  final Future<void> Function()? onLengthBeforeReturn;
+  final void Function()? onSetPosition;
   final int? maxBytesPerRead;
 
-  InterceptFile(this._inner, {this.onExists, this.maxBytesPerRead});
+  InterceptFile(
+    this._inner, {
+    this.onExists,
+    this.onLengthBeforeReturn,
+    this.onSetPosition,
+    this.maxBytesPerRead,
+  });
 
   @override
   Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async {
     final raf = await _inner.open(mode: mode);
-    if (maxBytesPerRead == null) return raf;
-    return DelegateRaf(raf, maxBytesPerRead: maxBytesPerRead);
+    if (onLengthBeforeReturn == null &&
+        onSetPosition == null &&
+        maxBytesPerRead == null) {
+      return raf;
+    }
+    return DelegateRaf(
+      raf,
+      onLengthBeforeReturn: onLengthBeforeReturn,
+      onSetPosition: onSetPosition,
+      maxBytesPerRead: maxBytesPerRead,
+    );
   }
 
   @override

@@ -27,7 +27,7 @@ void main() {
         final received = BytesBuilder(copy: false);
         var chunkCount = 0;
 
-        f.tail = TailFile(File(filePath), seekToEnd: false);
+        f.tail = TailFile(File(filePath), initialPosition: .start);
         late final StreamSubscription<Uint8List> sub;
         sub = f.tail.stream.listen((chunk) {
           chunkCount++;
@@ -62,7 +62,7 @@ void main() {
 
         final firstChunk = Completer<void>();
         final done = Completer<void>();
-        f.tail = TailFile(File(filePath), seekToEnd: false);
+        f.tail = TailFile(File(filePath), initialPosition: .start);
         late final StreamSubscription<Uint8List> sub;
         sub = f.tail.stream.listen((_) {
           if (!firstChunk.isCompleted) {
