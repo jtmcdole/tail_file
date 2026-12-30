@@ -3,6 +3,8 @@ description: A pure dart implementation of `tail -f` providing a stream of
   `Uint8List`, `String`, or split by lines.
 version: 1.1.2
 repository: https://github.com/jtmcdole/tail_file
+issue_tracker: https://github.com/jtmcdole/tail_file/issues
+
 environment:
   sdk: ^3.10.0
 
@@ -16,4 +18,13 @@ dependencies:
 
 dev_dependencies:
   lints: ^6.1.0
+  melos: ^8.11.1
   test: ^1.25.8
+
+melos:
+  useRootAsPackage: true
+  command:
+    version:
+      branch: main
+      linkToCommits: true
+      workspaceChangelog: false
