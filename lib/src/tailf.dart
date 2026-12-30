@@ -4,110 +4,157 @@ import 'dart:typed_data';
 
 import '../tailf.dart';
 
-class TailFileBase implements TailFile {
+final class TailFileBase implements TailFile {
   final File file;
   final bool seekToEnd;
-  final _controller = StreamController<Uint8List>();
-  StreamSubscription<FileSystemEvent>? _updates;
 
+  late final StreamController<Uint8List> _controller =
+      StreamController<Uint8List>(onListen: _onListen, onCancel: _stop);
+
+  StreamIterator<FileSystemEvent>? _events;
   RandomAccessFile? _randomAccessFile;
+  Future<void>? _loopFuture;
+  Future<void>? _stopFuture;
+  bool _closed = false;
 
   @override
   int get position => _position;
   int _position = 0;
 
-  TailFileBase(this.file, {this.seekToEnd = true});
+  TailFileBase(this.file, {required this.seekToEnd});
 
   @override
-  Stream<Uint8List> get stream {
-    if (!_controller.hasListener) {
-      _start();
-    }
-    _controller.onCancel = () {
-      _randomAccessFile?.close();
-    };
-    return _controller.stream;
+  Stream<Uint8List> get stream => _controller.stream;
+
+  void _onListen() {
+    if (_closed) return;
+    _loopFuture = _start();
   }
 
   @override
   Future<void> close() async {
-    await _controller.close();
-    await _updates?.cancel();
+    await _stop();
+    if (!_controller.isClosed) {
+      if (_controller.hasListener && !_controller.isPaused) {
+        await _controller.close();
+      } else {
+        unawaited(_controller.close());
+      }
+    }
+  }
+
+  Future<void> _stop() => _stopFuture ??= _stopImpl();
+
+  Future<void> _stopImpl() async {
+    _closed = true;
+    await _cancelEvents();
+    await _loopFuture;
+  }
+
+  Future<void> _cancelEvents() async {
+    final events = _events;
+    _events = null;
+    await events?.cancel();
+  }
+
+  Future<void> _closeFile() async {
+    final raf = _randomAccessFile;
+    _randomAccessFile = null;
+    await raf?.close();
+  }
+
+  void _emit(Uint8List bytes) {
+    if (!_closed && !_controller.isClosed) {
+      _controller.add(bytes);
+    }
+  }
+
+  void _emitError(Object error, [StackTrace? stackTrace]) {
+    if (!_closed && !_controller.isClosed) {
+      _controller.addError(error, stackTrace);
+      unawaited(_controller.close());
+    }
+  }
+
+  Future<void> _readAvailable(RandomAccessFile raf) async {
+    final length = await raf.length();
+    final size = length - _position;
+    if (size <= 0 || _closed) return;
+    final bytes = await raf.read(size);
+    if (_closed || bytes.isEmpty) return;
+    _position += bytes.length;
+    _emit(bytes);
+  }
+
+  Future<void> _handleEvent(FileSystemEvent event) async {
+    if (event is! FileSystemModifyEvent ||
+        event.path != file.path ||
+        !event.contentChanged) {
+      // On Windows, we receive updates for all files in the folder.
+      return;
+    }
+
+    final raf = _randomAccessFile;
+    if (raf == null) return;
+
+    final length = await raf.length();
+    if (_closed) return;
+    if (length < _position) {
+      // truncation - get a new raf and slurp data.
+      final oldRaf = raf;
+      print('trunc: $_position $length');
+      _position = 0;
+      _randomAccessFile = await file.open();
+      await oldRaf.close();
+      return;
+    }
+
+    await _readAvailable(raf);
   }
 
   Future<void> _start() async {
-    if (await file.exists() != true) {
-      _controller.addError(ArgumentError('file does not exist: ${file.path}'));
-      return;
-    }
-    var raf = _randomAccessFile = await file.open();
-
-    if (seekToEnd) {
-      _position = await raf.length();
-      await raf.setPosition(_position);
-    }
-
-    final ctl = StreamController<FileSystemEvent>();
-
-    // Windows only supports watching directories. Fun.
-    // Also; stream listen so we can cancel... which leads to async errors
-    //       while trying to handle reading / size. Fun!
-    final Stream<FileSystemEvent> updateStream;
-    if (Platform.isWindows) {
-      updateStream = file.parent.watch(events: FileSystemEvent.modify);
-    } else {
-      updateStream = file.watch(events: FileSystemEvent.modify);
-    }
-    _updates = updateStream.listen((event) {
-      ctl.add(event);
-    });
-
     try {
-      // handle initial read
-      if (_position == 0) {
-        int length = await raf.length();
-        if (length > 0) {
-          final bytes = await raf.read(length);
-          _position = length;
-          _controller.add(bytes);
-        }
+      if (!await file.exists()) {
+        _emitError(ArgumentError('file does not exist: ${file.path}'));
+        return;
       }
-      await for (var event in ctl.stream) {
-        if (event is! FileSystemModifyEvent ||
-            event.path != file.path ||
-            !event.contentChanged) {
-          // On windows, we will get updates out all the files in the folder.
-          continue;
-        }
-        int length = await raf.length();
-        if (length < _position) {
-          // truncation - get a new raf and slurp data.
-          var oldRaf = raf;
-          print('trunc: $_position $length');
-          _position = 0;
-          raf = _randomAccessFile = await file.open();
-          oldRaf.close();
-          continue;
-        }
+      if (_closed) return;
 
-        final size = length - _position;
-        if (size == 0) continue;
-        final bytes = await raf.read(size);
-        _position = length;
-        _controller.add(bytes);
+      final raf = _randomAccessFile = await file.open();
+      if (_closed) return;
+
+      if (seekToEnd) {
+        _position = await raf.length();
+        await raf.setPosition(_position);
+      }
+      if (_closed) return;
+
+      final watchStream = Platform.isWindows
+          ? file.parent.watch(events: FileSystemEvent.modify)
+          : file.watch(events: FileSystemEvent.modify);
+      final events = _events = StreamIterator(watchStream);
+      // Subscribe before the initial read so its events are buffered; ignore()
+      // keeps an early watcher error from going unhandled if the read throws.
+      final firstEvent = events.moveNext()..ignore();
+
+      await _readAvailable(raf);
+      if (_closed) return;
+
+      var hasNext = await firstEvent;
+      while (hasNext && !_closed) {
+        await _handleEvent(events.current);
+        hasNext = await events.moveNext();
+      }
+      if (!_closed) {
+        _emitError(
+          FileSystemException('File watcher ended unexpectedly', file.path),
+        );
       }
     } catch (e, s) {
-      // I'm not going to simulate a filesystem error for coverage sake...
-      // coverage:ignore-start
-      if (!_controller.isClosed) {
-        _controller.addError(e, s);
-        _controller.close();
-      }
-      _updates?.cancel();
-      _updates = null;
-      _randomAccessFile?.close();
-      _randomAccessFile = null;
-      // coverage:ignore-end
+      _emitError(e, s);
+    } finally {
+      await _cancelEvents();
+      await _closeFile();
     }
   }
 }

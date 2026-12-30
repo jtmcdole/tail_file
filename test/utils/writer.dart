@@ -34,11 +34,6 @@ void main() async {
           await xFile.delete();
           sendStatus('deleted $xFile');
 
-        case {'cmd': 'sleep', 'data': final int ms}:
-          final time = Duration(milliseconds: ms);
-          await Future<void>.delayed(time);
-          sendStatus('slept $time');
-
         case {'cmd': 'write64', 'data': final String encoded}:
           final currentFile = file;
           if (currentFile == null) throw 'must open a file first';
