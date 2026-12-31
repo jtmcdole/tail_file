@@ -13,26 +13,32 @@ const _invalidHandleValue = -1;
 /// caller's event loop.
 void win32WorkerMain((SendPort, Win32Bindings Function()) init) {
   final (replyPort, createBindings) = init;
-  final commands = ReceivePort();
   final state = _Win32WorkerState(createBindings());
+  final commands = ReceivePort();
   replyPort.send(commands.sendPort);
 
   commands.listen((Object? message) {
-    switch (message) {
-      case (final int id, 'open', final String apiPath):
-        replyPort.send(state.open(id, apiPath));
-      case (final int id, 'length', final int handle):
-        replyPort.send(state.length(id, handle));
-      case (final int id, 'setPosition', final int handle, final int offset):
-        replyPort.send(state.setPosition(id, handle, offset));
-      case (final int id, 'read', final int handle, final int count):
-        replyPort.send(state.read(id, handle, count));
-      case (final int id, 'close', final int handle):
-        replyPort.send(state.close(id, handle));
-      case (final int id, 'dispose'):
-        state.disposeAll();
-        commands.close();
-        replyPort.send((id, true, null));
+    try {
+      switch (message) {
+        case (final int id, 'open', final String apiPath):
+          replyPort.send(state.open(id, apiPath));
+        case (final int id, 'length', final int handle):
+          replyPort.send(state.length(id, handle));
+        case (final int id, 'setPosition', final int handle, final int offset):
+          replyPort.send(state.setPosition(id, handle, offset));
+        case (final int id, 'read', final int handle, final int count):
+          replyPort.send(state.read(id, handle, count));
+        case (final int id, 'close', final int handle):
+          replyPort.send(state.close(id, handle));
+        case (final int id, 'dispose'):
+          state.disposeAll();
+          commands.close();
+          replyPort.send((id, true, null));
+      }
+    } catch (_) {
+      state.disposeAll();
+      commands.close();
+      rethrow;
     }
   });
 }
@@ -45,6 +51,7 @@ final class _Win32WorkerState {
   final Pointer<Int64> _sizeOut = calloc<Int64>();
   final Pointer<Uint32> _readOut = calloc<Uint32>();
   final Pointer<Uint16> _msgBuf = calloc<Uint16>(_formatMessageUnits);
+  bool _disposed = false;
 
   _Win32WorkerState(this._bindings);
 
@@ -56,16 +63,13 @@ final class _Win32WorkerState {
 
   (int, bool, Object?) open(int id, String apiPath) {
     final pathPtr = apiPath.toNativeUtf16();
-    final int handle;
-    final int errorCode;
+    final (int handle, int errorCode) result;
     try {
-      handle = _bindings.openReadSharedDelete(pathPtr);
-      errorCode = (handle == _invalidHandleValue || handle == 0)
-          ? _bindings.lastError
-          : 0;
+      result = _bindings.openReadSharedDelete(pathPtr);
     } finally {
       malloc.free(pathPtr);
     }
+    final (handle, errorCode) = result;
     if (handle == _invalidHandleValue || handle == 0) {
       return _fail(id, errorCode);
     }
@@ -74,16 +78,14 @@ final class _Win32WorkerState {
   }
 
   (int, bool, Object?) length(int id, int handle) {
-    if (!_bindings.getFileSize(handle, _sizeOut)) {
-      return _fail(id, _bindings.lastError);
-    }
+    final (ok, errorCode) = _bindings.getFileSize(handle, _sizeOut);
+    if (!ok) return _fail(id, errorCode);
     return (id, true, _sizeOut.value);
   }
 
   (int, bool, Object?) setPosition(int id, int handle, int offset) {
-    if (!_bindings.setFilePointer(handle, offset)) {
-      return _fail(id, _bindings.lastError);
-    }
+    final (ok, errorCode) = _bindings.setFilePointer(handle, offset);
+    if (!ok) return _fail(id, errorCode);
     return (id, true, null);
   }
 
@@ -94,9 +96,13 @@ final class _Win32WorkerState {
       _readBuf = resized;
       _readBufCap = count;
     }
-    if (!_bindings.readFile(handle, _readBuf, count, _readOut)) {
-      return _fail(id, _bindings.lastError);
-    }
+    final (ok, errorCode) = _bindings.readFile(
+      handle,
+      _readBuf,
+      count,
+      _readOut,
+    );
+    if (!ok) return _fail(id, errorCode);
     final bytesRead = _readOut.value;
     if (bytesRead == 0) return (id, true, null);
     return (
@@ -108,13 +114,14 @@ final class _Win32WorkerState {
 
   (int, bool, Object?) close(int id, int handle) {
     if (!_openHandles.remove(handle)) return (id, true, null);
-    if (!_bindings.closeHandle(handle)) {
-      return _fail(id, _bindings.lastError);
-    }
+    final (ok, errorCode) = _bindings.closeHandle(handle);
+    if (!ok) return _fail(id, errorCode);
     return (id, true, null);
   }
 
   void disposeAll() {
+    if (_disposed) return;
+    _disposed = true;
     for (final handle in _openHandles) {
       _bindings.closeHandle(handle);
     }

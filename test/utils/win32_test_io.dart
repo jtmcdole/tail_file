@@ -66,26 +66,26 @@ typedef _GetLastErrorNative = Uint32 Function();
 typedef _GetLastErrorDart = int Function();
 
 final class _Win32TestKernel32 {
-  final _CreateFileWDart createFileW;
-  final _SetFilePointerExDart setFilePointerEx;
-  final _WriteFileDart writeFile;
-  final _SetEndOfFileDart setEndOfFile;
-  final _FlushFileBuffersDart flushFileBuffers;
-  final _SetFileInformationByHandleDart setFileInformationByHandle;
-  final _CloseHandleDart closeHandle;
-  final _GetLastErrorDart getLastError;
+  final _CreateFileWDart _createFileW;
+  final _SetFilePointerExDart _setFilePointerEx;
+  final _WriteFileDart _writeFile;
+  final _SetEndOfFileDart _setEndOfFile;
+  final _FlushFileBuffersDart _flushFileBuffers;
+  final _SetFileInformationByHandleDart _setFileInformationByHandle;
+  final _CloseHandleDart _closeHandle;
+  final _GetLastErrorDart _getLastError;
 
   _Win32TestKernel32._(
-    this.createFileW,
-    this.setFilePointerEx,
-    this.writeFile,
-    this.setEndOfFile,
-    this.flushFileBuffers,
-    this.setFileInformationByHandle,
-    this.closeHandle,
-    this.getLastError,
+    this._createFileW,
+    this._setFilePointerEx,
+    this._writeFile,
+    this._setEndOfFile,
+    this._flushFileBuffers,
+    this._setFileInformationByHandle,
+    this._closeHandle,
+    this._getLastError,
   ) {
-    getLastError();
+    _getLastError();
   }
 
   factory _Win32TestKernel32() {
@@ -96,7 +96,6 @@ final class _Win32TestKernel32 {
       ),
       kernel32.lookupFunction<_SetFilePointerExNative, _SetFilePointerExDart>(
         'SetFilePointerEx',
-        isLeaf: true,
       ),
       kernel32.lookupFunction<_WriteFileNative, _WriteFileDart>('WriteFile'),
       kernel32.lookupFunction<_SetEndOfFileNative, _SetEndOfFileDart>(
@@ -118,6 +117,64 @@ final class _Win32TestKernel32 {
       ),
     );
   }
+
+  (int handle, int error) createFile(
+    Pointer<Utf16> path,
+    int desiredAccess,
+    int shareMode,
+    int creationDisposition,
+    int flagsAndAttributes,
+  ) {
+    final handle = _createFileW(
+      path,
+      desiredAccess,
+      shareMode,
+      nullptr,
+      creationDisposition,
+      flagsAndAttributes,
+      0,
+    );
+    return (handle, _getLastError());
+  }
+
+  (bool ok, int error) setFilePointer(int handle, int offset, int moveMethod) {
+    final ok = _setFilePointerEx(handle, offset, nullptr, moveMethod) != 0;
+    return (ok, _getLastError());
+  }
+
+  (bool ok, int error) writeFile(
+    int handle,
+    Pointer<Uint8> buffer,
+    int count,
+    Pointer<Uint32> written,
+  ) {
+    final ok = _writeFile(handle, buffer, count, written, nullptr) != 0;
+    return (ok, _getLastError());
+  }
+
+  (bool ok, int error) setEndOfFile(int handle) {
+    final ok = _setEndOfFile(handle) != 0;
+    return (ok, _getLastError());
+  }
+
+  (bool ok, int error) flushFileBuffers(int handle) {
+    final ok = _flushFileBuffers(handle) != 0;
+    return (ok, _getLastError());
+  }
+
+  (bool ok, int error) setFileInfo(
+    int handle,
+    int infoClass,
+    Pointer<Void> info,
+    int size,
+  ) {
+    final ok = _setFileInformationByHandle(handle, infoClass, info, size) != 0;
+    return (ok, _getLastError());
+  }
+
+  void closeHandle(int handle) {
+    _closeHandle(handle);
+  }
 }
 
 _Win32TestKernel32? _cachedKernel32;
@@ -136,27 +193,21 @@ final class Win32SharedWriteHandle {
     String filePath, {
     required bool truncate,
   }) {
-    final k32 = _k32;
     final apiPath = toWin32ApiPath(File(filePath).absolute.path);
     final pathPtr = apiPath.toNativeUtf16();
-    final int handle;
-    final int err;
+    final (int handle, int err) result;
     try {
-      handle = k32.createFileW(
+      result = _k32.createFile(
         pathPtr,
         _genericReadWrite,
         _fileShareAll,
-        nullptr,
         _openAlways,
         _fileAttributeNormal,
-        0,
       );
-      err = (handle == _invalidHandleValue || handle == 0)
-          ? k32.getLastError()
-          : 0;
     } finally {
       malloc.free(pathPtr);
     }
+    final (handle, err) = result;
     if (handle == _invalidHandleValue || handle == 0) {
       throw win32ErrorToException('Cannot open file', filePath, err);
     }
@@ -178,25 +229,23 @@ final class Win32SharedWriteHandle {
 
   void write(List<int> bytes) {
     if (bytes.isEmpty) return;
-    final k32 = _k32;
     final buf = malloc<Uint8>(bytes.length);
     final written = calloc<Uint32>();
     try {
       buf.asTypedList(bytes.length).setAll(0, bytes);
       var offset = 0;
       while (offset < bytes.length) {
-        final ok =
-            k32.writeFile(
-              _handle,
-              buf + offset,
-              bytes.length - offset,
-              written,
-              nullptr,
-            ) !=
-            0;
+        final (ok, err) = _k32.writeFile(
+          _handle,
+          buf + offset,
+          bytes.length - offset,
+          written,
+        );
         if (!ok) {
-          final err = k32.getLastError();
           throw win32ErrorToException('Cannot write to file', _path, err);
+        }
+        if (written.value == 0) {
+          throw FileSystemException('Write made no progress', _path);
         }
         offset += written.value;
       }
@@ -214,9 +263,8 @@ final class Win32SharedWriteHandle {
   }
 
   void flush() {
-    final k32 = _k32;
-    if (k32.flushFileBuffers(_handle) == 0) {
-      final err = k32.getLastError();
+    final (ok, err) = _k32.flushFileBuffers(_handle);
+    if (!ok) {
       throw win32ErrorToException('Cannot flush file', _path, err);
     }
   }
@@ -228,17 +276,15 @@ final class Win32SharedWriteHandle {
   }
 
   void _seek(int offset, int moveMethod) {
-    final k32 = _k32;
-    if (k32.setFilePointerEx(_handle, offset, nullptr, moveMethod) == 0) {
-      final err = k32.getLastError();
+    final (ok, err) = _k32.setFilePointer(_handle, offset, moveMethod);
+    if (!ok) {
       throw win32ErrorToException('Cannot set position in file', _path, err);
     }
   }
 
   void _truncateAtCursor() {
-    final k32 = _k32;
-    if (k32.setEndOfFile(_handle) == 0) {
-      final err = k32.getLastError();
+    final (ok, err) = _k32.setEndOfFile(_handle);
+    if (!ok) {
       throw win32ErrorToException('Cannot truncate file', _path, err);
     }
   }
@@ -247,29 +293,23 @@ final class Win32SharedWriteHandle {
 /// Whether [filePath] can be opened exclusively (`dwShareMode = 0`), proving no
 /// process still holds an open handle to it.
 bool canOpenExclusively(String filePath) {
-  final k32 = _k32;
   final apiPath = toWin32ApiPath(File(filePath).absolute.path);
   final pathPtr = apiPath.toNativeUtf16();
-  final int handle;
-  final int err;
+  final (int handle, int err) result;
   try {
-    handle = k32.createFileW(
+    result = _k32.createFile(
       pathPtr,
       _genericRead,
       0,
-      nullptr,
       _openExisting,
       _fileAttributeNormal,
-      0,
     );
-    err = (handle == _invalidHandleValue || handle == 0)
-        ? k32.getLastError()
-        : 0;
   } finally {
     malloc.free(pathPtr);
   }
+  final (handle, err) = result;
   if (handle != _invalidHandleValue && handle != 0) {
-    k32.closeHandle(handle);
+    _k32.closeHandle(handle);
     return true;
   }
   if (err == _errorSharingViolation) return false;
@@ -279,29 +319,23 @@ bool canOpenExclusively(String filePath) {
 /// Renames [fromPath] onto [toPath] with `FileRenameInfoEx` and
 /// `FILE_RENAME_FLAG_POSIX_SEMANTICS | FILE_RENAME_FLAG_REPLACE_IF_EXISTS`.
 void win32PosixRename(String fromPath, String toPath) {
-  final k32 = _k32;
   final fromApi = toWin32ApiPath(File(fromPath).absolute.path);
   final toApi = toWin32ApiPath(File(toPath).absolute.path);
 
   final fromPtr = fromApi.toNativeUtf16();
-  final int handle;
-  final int openErr;
+  final (int handle, int openErr) opened;
   try {
-    handle = k32.createFileW(
+    opened = _k32.createFile(
       fromPtr,
       _deleteAndSynchronize,
       _fileShareAll,
-      nullptr,
       _openExisting,
       _openReparseAndBackup,
-      0,
     );
-    openErr = (handle == _invalidHandleValue || handle == 0)
-        ? k32.getLastError()
-        : 0;
   } finally {
     malloc.free(fromPtr);
   }
+  final (handle, openErr) = opened;
   if (handle == _invalidHandleValue || handle == 0) {
     throw win32ErrorToException(
       "Cannot rename file to '$toPath'",
@@ -313,8 +347,9 @@ void win32PosixRename(String fromPath, String toPath) {
   final targetUnits = toApi.codeUnits;
   final ptrSize = sizeOf<IntPtr>();
   final fileNameOffset = ptrSize * 2 + 4;
+  final minStructBytes = ptrSize == 8 ? 24 : 16;
   final totalBytes = max(
-    ptrSize * 3,
+    minStructBytes,
     fileNameOffset + (targetUnits.length + 1) * 2,
   );
   final infoBuf = calloc<Uint8>(totalBytes);
@@ -328,16 +363,13 @@ void win32PosixRename(String fromPath, String toPath) {
     nameView.setAll(0, targetUnits);
     nameView[targetUnits.length] = 0;
 
-    final ok =
-        k32.setFileInformationByHandle(
-          handle,
-          _fileRenameInfoEx,
-          infoBuf.cast<Void>(),
-          totalBytes,
-        ) !=
-        0;
+    final (ok, err) = _k32.setFileInfo(
+      handle,
+      _fileRenameInfoEx,
+      infoBuf.cast<Void>(),
+      totalBytes,
+    );
     if (!ok) {
-      final err = k32.getLastError();
       throw win32ErrorToException(
         "Cannot rename file to '$toPath'",
         fromPath,
@@ -346,6 +378,6 @@ void win32PosixRename(String fromPath, String toPath) {
     }
   } finally {
     calloc.free(infoBuf);
-    k32.closeHandle(handle);
+    _k32.closeHandle(handle);
   }
 }

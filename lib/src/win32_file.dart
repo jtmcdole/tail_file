@@ -18,10 +18,33 @@ RandomAccessOpener createRandomAccessOpener() => Platform.isWindows
     ? Win32RandomAccessOpener()
     : const IoRandomAccessOpener();
 
+/// Watches [watchDir]'s parent directory and invokes [onRemoved] if [watchDir]
+/// is deleted or moved away.
+StreamSubscription<FileSystemEvent>? watchParentForRemoval(
+  Directory watchDir,
+  void Function() onRemoved,
+) {
+  final parentPath = p.dirname(watchDir.path);
+  if (p.equals(parentPath, watchDir.path)) return null;
+  return Directory(parentPath)
+      .watch(events: FileSystemEvent.delete | FileSystemEvent.move)
+      .listen((event) {
+        final removed = switch (event) {
+          FileSystemDeleteEvent(:final path) ||
+          FileSystemMoveEvent(:final path) => p.equals(path, watchDir.path),
+          _ => false,
+        };
+        if (removed) onRemoved();
+      }, onError: (_) {});
+}
+
 /// Converts [path] to a Win32 API path, adding `\\?\` for paths `>= 248` chars.
 String toWin32ApiPath(String path) {
   if (path.startsWith(r'\\?\') || path.startsWith(r'\\.\')) return path;
   final normalized = p.windows.normalize(path.replaceAll('/', r'\'));
+  if (normalized.startsWith(r'\\?\') || normalized.startsWith(r'\\.\')) {
+    return normalized;
+  }
   if (normalized.length < _maxLegacyPathLength) return normalized;
   if (normalized.startsWith(r'\\')) {
     return '\\\\?\\UNC\\${normalized.substring(2)}';
@@ -55,7 +78,7 @@ final class Win32RandomAccessOpener implements RandomAccessOpener {
   Future<_WorkerSession>? _sessionFuture;
   _WorkerSession? _session;
   Future<void>? _disposeFuture;
-  final _pending = <int, Completer<(bool, Object?)>>{};
+  final _pending = <int, (Completer<(bool, Object?)>, String)>{};
   int _nextId = 0;
   int? _disposeRequestId;
   bool _disposing = false;
@@ -75,7 +98,12 @@ final class Win32RandomAccessOpener implements RandomAccessOpener {
 
     final displayPath = file.path;
     final apiPath = toWin32ApiPath(file.absolute.path);
-    final session = await _ensureSession();
+    final _WorkerSession session;
+    try {
+      session = await _ensureSession();
+    } on _DisposedException {
+      throw FileSystemException('Reader disposed', displayPath);
+    }
     if (_disposing) {
       throw FileSystemException('Reader disposed', displayPath);
     }
@@ -111,7 +139,7 @@ final class Win32RandomAccessOpener implements RandomAccessOpener {
     final id = _nextId++;
     _disposeRequestId = id;
     final completer = Completer<(bool, Object?)>();
-    _pending[id] = completer;
+    _pending[id] = (completer, '');
     session.sendPort.send((id, 'dispose'));
     try {
       await completer.future;
@@ -180,7 +208,7 @@ final class Win32RandomAccessOpener implements RandomAccessOpener {
     }
     final id = _nextId++;
     final completer = Completer<(bool, Object?)>();
-    _pending[id] = completer;
+    _pending[id] = (completer, path);
     session.sendPort.send(buildRequest(id));
 
     final (ok, payload) = await completer.future;
@@ -193,35 +221,44 @@ final class Win32RandomAccessOpener implements RandomAccessOpener {
 
   void _handleReply(Object? message) {
     if (message case (final int id, final bool ok, final Object? payload)) {
-      final completer = _pending.remove(id);
-      if (completer != null && !completer.isCompleted) {
-        completer.complete((ok, payload));
+      final entry = _pending.remove(id);
+      if (entry != null && !entry.$1.isCompleted) {
+        entry.$1.complete((ok, payload));
       }
+    }
+  }
+
+  void _completeDisposePending() {
+    final disposeId = _disposeRequestId;
+    if (disposeId == null) return;
+    final entry = _pending.remove(disposeId);
+    if (entry != null && !entry.$1.isCompleted) {
+      entry.$1.complete((true, null));
     }
   }
 
   void _handleWorkerFailure(Object error, Completer<SendPort> ready) {
     if (!ready.isCompleted) {
-      ready.completeError(error);
+      ready.completeError(_disposing ? const _DisposedException() : error);
     }
-    _failPending(error);
-    _session?.closePorts();
-    _session = null;
-    if (!_disposing) {
+    if (_disposing) {
+      _completeDisposePending();
+      _failPendingDisposed();
+    } else {
+      _failPending(error);
       _sessionFuture = null;
     }
+    _session?.closePorts();
+    _session = null;
   }
 
   void _handleWorkerExit(Completer<SendPort> ready) {
     if (_disposing) {
-      final disposeId = _disposeRequestId;
-      if (disposeId != null) {
-        final disposeCompleter = _pending.remove(disposeId);
-        if (disposeCompleter != null && !disposeCompleter.isCompleted) {
-          disposeCompleter.complete((true, null));
-        }
+      if (!ready.isCompleted) {
+        ready.completeError(const _DisposedException());
       }
-      _failPending(StateError('Win32 I/O worker disposed'));
+      _completeDisposePending();
+      _failPendingDisposed();
       _session?.closePorts();
       _session = null;
       return;
@@ -237,9 +274,20 @@ final class Win32RandomAccessOpener implements RandomAccessOpener {
     if (_pending.isEmpty) return;
     final entries = [..._pending.values];
     _pending.clear();
-    for (final completer in entries) {
+    for (final (completer, _) in entries) {
       if (!completer.isCompleted) {
         completer.completeError(error);
+      }
+    }
+  }
+
+  void _failPendingDisposed() {
+    if (_pending.isEmpty) return;
+    final entries = [..._pending.values];
+    _pending.clear();
+    for (final (completer, path) in entries) {
+      if (!completer.isCompleted) {
+        completer.completeError(FileSystemException('Reader disposed', path));
       }
     }
   }
@@ -299,7 +347,7 @@ final class Win32RandomAccessReader implements RandomAccessReader {
   Future<void> close() => _closeFuture ??= _closeImpl();
 
   Future<void> _closeImpl() async {
-    if (_opener._disposing) return;
+    if (_opener._disposing || _opener._session != _session) return;
     await _opener._send<void>(
       _session,
       (id) => (id, 'close', _handle),
@@ -307,6 +355,10 @@ final class Win32RandomAccessReader implements RandomAccessReader {
       path: _path,
     );
   }
+}
+
+final class _DisposedException implements Exception {
+  const _DisposedException();
 }
 
 final class _WorkerSession {

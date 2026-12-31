@@ -64,10 +64,7 @@ void _registerBasicRotationTests() {
           collector = _LineCollector(f.tail);
           await waitForPosition(f.tail, 5);
 
-          await realFile.writeAsString(
-            'before-rotate\n',
-            mode: FileMode.append,
-          );
+          await realFile.writeAsString('before-rotate\n', mode: .append);
           await realFile.rename(rotatedPath);
           await realFile.writeAsString('after-rotate\n');
 
@@ -199,15 +196,7 @@ void _registerRotationRecoveryTests() {
         await waitForPosition(f.tail, 8);
         await Future<void>.delayed(const Duration(milliseconds: 50));
 
-        try {
-          await watchedDir.delete(recursive: true);
-        } on FileSystemException catch (e) {
-          // On Windows, RemoveDirectoryW can briefly report ERROR_DIR_NOT_EMPTY
-          // (145) while TailFile closes the deleted child handle.
-          if (e.osError?.errorCode != 145) rethrow;
-          await Future.any([waitForPosition(f.tail, 0), done.future]);
-          await watchedDir.delete(recursive: true);
-        }
+        await _deleteWatchedDir(watchedDir, f.tail, done.future);
         await done.future.timeout(const Duration(seconds: 2));
 
         expect(errors, [
@@ -352,6 +341,27 @@ void _registerRotationRecoveryTests() {
       },
     );
   });
+}
+
+Future<void> _deleteWatchedDir(
+  Directory watchedDir,
+  TailFile tail,
+  Future<void> streamDone,
+) async {
+  try {
+    await watchedDir.delete(recursive: true);
+  } on FileSystemException catch (e) {
+    // On Windows, RemoveDirectoryW can briefly report ERROR_DIR_NOT_EMPTY (145)
+    // while TailFile closes the deleted child handle.
+    if (e.osError?.errorCode != 145) rethrow;
+    var done = false;
+    streamDone.whenComplete(() => done = true).ignore();
+    final deadline = DateTime.now().add(const Duration(seconds: 2));
+    while (!done && tail.position != 0 && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    await watchedDir.delete(recursive: true);
+  }
 }
 
 final class _LineCollector {

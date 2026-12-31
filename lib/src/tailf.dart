@@ -84,7 +84,7 @@ final class _TailFile implements TailFile {
   final TailPosition initialPosition;
   final TailPosition truncatePosition;
   final TruncateCallback? onTruncate;
-  final RandomAccessOpener _opener;
+  final RandomAccessOpener _opener = createRandomAccessOpener();
 
   late final String _targetPath;
   late final File _targetFile;
@@ -114,8 +114,7 @@ final class _TailFile implements TailFile {
     required this.initialPosition,
     required this.truncatePosition,
     required this.onTruncate,
-    RandomAccessOpener? opener,
-  }) : _opener = opener ?? createRandomAccessOpener();
+  });
 
   @override
   Stream<Uint8List> get stream => _controller.stream;
@@ -171,29 +170,10 @@ final class _TailFile implements TailFile {
     _events = null;
     final parentWatch = _parentWatch;
     _parentWatch = null;
-    await events?.cancel();
-    await parentWatch?.cancel();
-  }
-
-  // On Windows, dart:io's Directory.watch ignores ReadDirectoryChangesW's
-  // 0-byte readClosed completion when the watched directory is deleted.
-  void _watchParentForRemoval(Directory watchDir) {
-    if (!Platform.isWindows) return;
-    final parentPath = p.dirname(watchDir.path);
-    if (p.equals(parentPath, watchDir.path)) return;
     try {
-      _parentWatch = Directory(parentPath)
-          .watch(events: FileSystemEvent.delete | FileSystemEvent.move)
-          .listen((event) {
-            final removed = switch (event) {
-              FileSystemDeleteEvent(:final path) ||
-              FileSystemMoveEvent(:final path) => p.equals(path, watchDir.path),
-              _ => false,
-            };
-            if (removed) unawaited(_cancelEvents());
-          }, onError: (_) {});
-    } on FileSystemException {
-      // Best-effort when the grandparent directory is not listable.
+      await events?.cancel();
+    } finally {
+      await parentWatch?.cancel();
     }
   }
 
@@ -269,47 +249,15 @@ final class _TailFile implements TailFile {
     final reader = _reader;
     // macOS FSEvents coalesces rename+recreate into Create and keeps the
     // Created flag set on subsequent writes to recently created files.
-    if (reader != null && Platform.isMacOS && await _isSameOpenFile(reader)) {
+    if (reader != null &&
+        Platform.isMacOS &&
+        await isSameOpenFile(_targetFile, reader, _position, _opener)) {
       if (_closed) return;
       await _handleModify();
       return;
     }
     if (_closed) return;
     await _handleReplaced();
-  }
-
-  Future<bool> _isSameOpenFile(RandomAccessReader reader) async {
-    try {
-      final targetLength = await _targetFile.length();
-      final readerLength = await reader.length();
-      if (targetLength != readerLength || targetLength == 0) return false;
-      if (readerLength != _position) return true;
-      return await _matchesPrefix(reader, min(targetLength, 256));
-    } on FileSystemException {
-      return false;
-    }
-  }
-
-  Future<bool> _matchesPrefix(RandomAccessReader reader, int count) async {
-    await reader.setPosition(0);
-    final Uint8List openHead;
-    try {
-      openHead = await reader.read(count);
-    } finally {
-      await reader.setPosition(_position);
-    }
-    final targetReader = await _opener.open(_targetFile);
-    final Uint8List targetHead;
-    try {
-      targetHead = await targetReader.read(count);
-    } finally {
-      await targetReader.close();
-    }
-    if (openHead.length != targetHead.length) return false;
-    for (var i = 0; i < openHead.length; i++) {
-      if (openHead[i] != targetHead[i]) return false;
-    }
-    return true;
   }
 
   Future<void> _handleModify() async {
@@ -389,7 +337,12 @@ final class _TailFile implements TailFile {
       final events = _events = StreamIterator(
         watchDir.watch(events: FileSystemEvent.all),
       );
-      _watchParentForRemoval(watchDir);
+      if (Platform.isWindows && IOOverrides.current == null) {
+        _parentWatch = watchParentForRemoval(
+          watchDir,
+          () => unawaited(_cancelEvents()),
+        );
+      }
       // Subscribe before the initial read so its events are buffered; ignore()
       // keeps an early watcher error from going unhandled if the read throws.
       final firstEvent = events.moveNext()..ignore();
@@ -414,11 +367,19 @@ final class _TailFile implements TailFile {
     } catch (e, s) {
       fatalError = (e, s);
     } finally {
-      await _cancelEvents();
-      await _closeFile();
-      await _opener.dispose();
-      if (fatalError case (final error, final stackTrace)) {
-        _emitError(error, stackTrace);
+      try {
+        await _cancelEvents();
+      } finally {
+        try {
+          await _closeFile();
+        } on FileSystemException {
+          // Best-effort handle close during shutdown.
+        } finally {
+          await _opener.dispose();
+          if (fatalError case (final error, final stackTrace)) {
+            _emitError(error, stackTrace);
+          }
+        }
       }
     }
   }

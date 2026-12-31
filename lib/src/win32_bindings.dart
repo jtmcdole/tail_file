@@ -12,18 +12,21 @@ const _fileBegin = 0;
 const _formatMessageFlags = 0x0000_1200;
 
 /// Win32 file-reading syscalls required by `Win32RandomAccessOpener`.
+///
+/// Each fallible call captures `GetLastError()` immediately after the native
+/// syscall and returns `(result, errorCode)` so no Dart interface dispatch or
+/// VM runtime transition can clobber `TEB->LastErrorValue`.
 abstract interface class Win32Bindings {
-  int openReadSharedDelete(Pointer<Utf16> path);
-  bool getFileSize(int handle, Pointer<Int64> sizeOut);
-  bool setFilePointer(int handle, int offset);
-  bool readFile(
+  (int handle, int error) openReadSharedDelete(Pointer<Utf16> path);
+  (bool ok, int error) getFileSize(int handle, Pointer<Int64> sizeOut);
+  (bool ok, int error) setFilePointer(int handle, int offset);
+  (bool ok, int error) readFile(
     int handle,
     Pointer<Uint8> buffer,
     int count,
     Pointer<Uint32> readOut,
   );
-  bool closeHandle(int handle);
-  int get lastError;
+  (bool ok, int error) closeHandle(int handle);
   String formatMessage(int code, Pointer<Uint16> buffer, int bufferUnits);
 }
 
@@ -120,7 +123,6 @@ final class Kernel32Bindings implements Win32Bindings {
       ),
       kernel32.lookupFunction<_SetFilePointerExNative, _SetFilePointerExDart>(
         'SetFilePointerEx',
-        isLeaf: true,
       ),
       kernel32.lookupFunction<_ReadFileNative, _ReadFileDart>('ReadFile'),
       kernel32.lookupFunction<_CloseHandleNative, _CloseHandleDart>(
@@ -137,37 +139,47 @@ final class Kernel32Bindings implements Win32Bindings {
   }
 
   @override
-  int openReadSharedDelete(Pointer<Utf16> path) => _createFileW(
-    path,
-    _genericRead,
-    _fileShareAll,
-    nullptr,
-    _openExisting,
-    _fileAttributeNormal,
-    0,
-  );
+  (int handle, int error) openReadSharedDelete(Pointer<Utf16> path) {
+    final handle = _createFileW(
+      path,
+      _genericRead,
+      _fileShareAll,
+      nullptr,
+      _openExisting,
+      _fileAttributeNormal,
+      0,
+    );
+    return (handle, _getLastError());
+  }
 
   @override
-  bool getFileSize(int handle, Pointer<Int64> sizeOut) =>
-      _getFileSizeEx(handle, sizeOut) != 0;
+  (bool ok, int error) getFileSize(int handle, Pointer<Int64> sizeOut) {
+    final ok = _getFileSizeEx(handle, sizeOut) != 0;
+    return (ok, _getLastError());
+  }
 
   @override
-  bool setFilePointer(int handle, int offset) =>
-      _setFilePointerEx(handle, offset, nullptr, _fileBegin) != 0;
+  (bool ok, int error) setFilePointer(int handle, int offset) {
+    final ok = _setFilePointerEx(handle, offset, nullptr, _fileBegin) != 0;
+    return (ok, _getLastError());
+  }
 
   @override
-  bool readFile(
+  (bool ok, int error) readFile(
     int handle,
     Pointer<Uint8> buffer,
     int count,
     Pointer<Uint32> readOut,
-  ) => _readFile(handle, buffer, count, readOut, nullptr) != 0;
+  ) {
+    final ok = _readFile(handle, buffer, count, readOut, nullptr) != 0;
+    return (ok, _getLastError());
+  }
 
   @override
-  bool closeHandle(int handle) => _closeHandle(handle) != 0;
-
-  @override
-  int get lastError => _getLastError();
+  (bool ok, int error) closeHandle(int handle) {
+    final ok = _closeHandle(handle) != 0;
+    return (ok, _getLastError());
+  }
 
   @override
   String formatMessage(int code, Pointer<Uint16> buffer, int bufferUnits) {

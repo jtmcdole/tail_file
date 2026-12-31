@@ -1,16 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
-import 'dart:ffi';
 import 'dart:io';
-import 'dart:isolate';
-import 'dart:math';
-import 'dart:typed_data';
 
-import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
-import 'package:tailf/src/win32_bindings.dart';
+import 'package:tailf/src/random_access_reader.dart';
 import 'package:tailf/src/win32_file.dart';
 import 'package:test/test.dart';
 
+import 'utils/fake_win32_bindings.dart';
 import 'utils/test_helpers.dart';
 
 void main() {
@@ -37,6 +34,12 @@ void _registerPathAndErrorTests() {
       final longDrive = 'C:/$seg/$seg/$seg/$seg/app.log';
       expect(
         toWin32ApiPath(longDrive),
+        '\\\\?\\C:\\$seg\\$seg\\$seg\\$seg\\app.log',
+      );
+
+      final longVerbatimSlashes = '//?/C:/$seg/$seg/$seg/$seg/app.log';
+      expect(
+        toWin32ApiPath(longVerbatimSlashes),
         '\\\\?\\C:\\$seg\\$seg\\$seg\\$seg\\app.log',
       );
 
@@ -80,7 +83,7 @@ void _registerWorkerIsolateTests() {
       'reads chunks, resizes buffer > 64 KB, handles EOF and bounds',
       () async {
         final opener = Win32RandomAccessOpener(
-          createBindings: _FakeWin32Bindings.new,
+          createBindings: FakeWin32Bindings.new,
         );
         addTearDown(opener.dispose);
 
@@ -113,7 +116,7 @@ void _registerWorkerIsolateTests() {
       'translates open, length, setPosition, read, and close errors',
       () async {
         final opener = Win32RandomAccessOpener(
-          createBindings: _FakeWin32Bindings.new,
+          createBindings: FakeWin32Bindings.new,
         );
         addTearDown(opener.dispose);
 
@@ -180,7 +183,9 @@ void _registerWorkerIsolateTests() {
         },
       );
 
-      final opener = Win32RandomAccessOpener(createBindings: _throwingBindings);
+      final opener = Win32RandomAccessOpener(
+        createBindings: throwingWin32Bindings,
+      );
       addTearDown(opener.dispose);
 
       final reader = await opener.open(wrapped);
@@ -190,10 +195,10 @@ void _registerWorkerIsolateTests() {
     });
 
     test(
-      'handles dispose before open, leaked handles, and open races',
+      'handles dispose before open, leaked handles, and startup exit races',
       () async {
         final unused = Win32RandomAccessOpener(
-          createBindings: _FakeWin32Bindings.new,
+          createBindings: FakeWin32Bindings.new,
         );
         await unused.dispose();
         await unused.dispose();
@@ -203,16 +208,15 @@ void _registerWorkerIsolateTests() {
         );
 
         final leaked = Win32RandomAccessOpener(
-          createBindings: _FakeWin32Bindings.new,
+          createBindings: FakeWin32Bindings.new,
         );
         final reader = await leaked.open(File('small.log'));
         await leaked.dispose();
         await expectLater(reader.length(), throwsA(isA<FileSystemException>()));
-        // Closing a reader after opener disposal is an idempotent no-op.
         await reader.close();
 
         final racing = Win32RandomAccessOpener(
-          createBindings: _FakeWin32Bindings.new,
+          createBindings: FakeWin32Bindings.new,
         );
         final openExpectation = expectLater(
           racing.open(File('small.log')),
@@ -220,26 +224,48 @@ void _registerWorkerIsolateTests() {
         );
         await racing.dispose();
         await openExpectation;
+
+        final earlyExit = Win32RandomAccessOpener(
+          createBindings: exitBeforeReadyWin32Bindings,
+        );
+        final exitOpenExpectation = expectLater(
+          earlyExit.open(File('small.log')),
+          throwsA(isA<FileSystemException>()),
+        );
+        await earlyExit.dispose();
+        await exitOpenExpectation;
       },
     );
 
-    test('propagates worker startup errors and unexpected exits', () async {
-      final badStartup = Win32RandomAccessOpener(
-        createBindings: _throwingBindings,
-      );
-      await expectLater(
-        badStartup.open(File('small.log')),
-        throwsA(isA<StateError>()),
-      );
-      await badStartup.dispose();
+    test(
+      'propagates worker startup, command exceptions, and exits cleanly',
+      () async {
+        final badStartup = Win32RandomAccessOpener(
+          createBindings: throwingWin32Bindings,
+        );
+        await expectLater(
+          badStartup.open(File('small.log')),
+          throwsA(isA<StateError>()),
+        );
+        await badStartup.dispose();
 
-      final crashing = Win32RandomAccessOpener(
-        createBindings: _FakeWin32Bindings.new,
-      );
-      final reader = await crashing.open(File('crash_worker.log'));
-      await expectLater(reader.read(4), throwsA(isA<StateError>()));
-      await crashing.dispose();
-    });
+        final throwing = Win32RandomAccessOpener(
+          createBindings: FakeWin32Bindings.new,
+        );
+        final throwReader = await throwing.open(File('throw_worker.log'));
+        await expectLater(throwReader.read(4), throwsA(isA<StateError>()));
+        await throwReader.close();
+        await throwing.dispose();
+
+        final crashing = Win32RandomAccessOpener(
+          createBindings: FakeWin32Bindings.new,
+        );
+        final reader = await crashing.open(File('crash_worker.log'));
+        await expectLater(reader.read(4), throwsA(isA<StateError>()));
+        await reader.close();
+        await crashing.dispose();
+      },
+    );
   });
 }
 
@@ -277,7 +303,7 @@ void _registerLiveOpenerContractTests() {
       final reader = await opener.open(file);
       expect(utf8.decode(await reader.read(6)), 'part1-');
 
-      await file.writeAsString('part2', mode: FileMode.append);
+      await file.writeAsString('part2', mode: .append);
       await file.rename(rotatedPath);
       expect(await reader.length(), 11);
       expect(utf8.decode(await reader.read(5)), 'part2');
@@ -311,110 +337,63 @@ void _registerLiveOpenerContractTests() {
         await reader.close();
       },
     );
+
+    test('watchParentForRemoval fires on delete and move', () async {
+      final sub = await temp.createTemp('watch-me-');
+      final deleted = Completer<void>();
+      final subWatch = watchParentForRemoval(sub, () {
+        if (!deleted.isCompleted) deleted.complete();
+      });
+      expect(subWatch, isNotNull);
+      addTearDown(() async => subWatch?.cancel());
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      await sub.delete();
+      await deleted.future.timeout(const Duration(seconds: 2));
+
+      final movable = await temp.createTemp('move-me-');
+      final moved = Completer<void>();
+      final moveWatch = watchParentForRemoval(movable, () {
+        if (!moved.isCompleted) moved.complete();
+      });
+      expect(moveWatch, isNotNull);
+      addTearDown(() async => moveWatch?.cancel());
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      await movable.rename(p.join(temp.path, 'moved-away'));
+      await moved.future.timeout(const Duration(seconds: 2));
+
+      final rootDir = Directory(p.rootPrefix(temp.path));
+      expect(watchParentForRemoval(rootDir, () {}), isNull);
+
+      final missingParent = Directory(p.join(temp.path, 'no-such', 'child'));
+      final missingSub = watchParentForRemoval(missingParent, () {});
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await missingSub?.cancel();
+    });
+
+    test('isSameOpenFile distinguishes same-length replacements', () async {
+      final opener = createRandomAccessOpener();
+      addTearDown(opener.dispose);
+
+      final filePath = p.join(temp.path, 'same_len.log');
+      final rotatedPath = p.join(temp.path, 'same_len.log.1');
+      final file = File(filePath);
+      await file.writeAsString('aaaa-same-length-20\n');
+
+      final reader = await opener.open(file);
+      addTearDown(reader.close);
+      expect(await isSameOpenFile(file, reader, 0, opener), isTrue);
+
+      await reader.setPosition(20);
+      expect(await isSameOpenFile(file, reader, 20, opener), isTrue);
+
+      await file.rename(rotatedPath);
+      await file.writeAsString('bbbb-same-length-20\n');
+      expect(await isSameOpenFile(file, reader, 20, opener), isFalse);
+
+      await file.delete();
+      expect(await isSameOpenFile(file, reader, 20, opener), isFalse);
+    });
   });
-}
-
-Win32Bindings _throwingBindings() => throw StateError('Simulated init failure');
-
-final class _FakeHandle {
-  final Uint8List data;
-  final String name;
-  int position = 0;
-
-  _FakeHandle(this.name, this.data);
-}
-
-final class _FakeWin32Bindings implements Win32Bindings {
-  final _handles = <int, _FakeHandle>{};
-  int _nextHandle = 100;
-  int _lastError = 0;
-
-  @override
-  int openReadSharedDelete(Pointer<Utf16> path) {
-    final name = path.toDartString();
-    if (name.contains('missing')) {
-      _lastError = 2;
-      return -1;
-    }
-    if (name.contains('denied')) {
-      _lastError = 5;
-      return -1;
-    }
-    if (name.contains('zero_handle')) {
-      _lastError = 6;
-      return 0;
-    }
-    final data = name.contains('large')
-        ? Uint8List.fromList(List<int>.generate(100 * 1024, (i) => i & 0xff))
-        : Uint8List.fromList(utf8.encode('hello world\n'));
-    final handle = _nextHandle++;
-    _handles[handle] = _FakeHandle(name, data);
-    return handle;
-  }
-
-  @override
-  bool getFileSize(int handle, Pointer<Int64> sizeOut) {
-    final entry = _handles[handle];
-    if (entry == null || entry.name.contains('len_fail')) {
-      _lastError = 6;
-      return false;
-    }
-    sizeOut.value = entry.data.length;
-    return true;
-  }
-
-  @override
-  bool setFilePointer(int handle, int offset) {
-    final entry = _handles[handle];
-    if (entry == null || entry.name.contains('pos_fail')) {
-      _lastError = 87;
-      return false;
-    }
-    entry.position = offset;
-    return true;
-  }
-
-  @override
-  bool readFile(
-    int handle,
-    Pointer<Uint8> buffer,
-    int count,
-    Pointer<Uint32> readOut,
-  ) {
-    final entry = _handles[handle];
-    if (entry == null || entry.name.contains('read_fail')) {
-      _lastError = 5;
-      return false;
-    }
-    if (entry.name.contains('crash_worker')) {
-      Isolate.current.kill(priority: Isolate.immediate);
-    }
-    final remaining = entry.data.length - entry.position;
-    if (remaining <= 0) {
-      readOut.value = 0;
-      return true;
-    }
-    final toRead = min(count, remaining);
-    buffer.asTypedList(toRead).setRange(0, toRead, entry.data, entry.position);
-    entry.position += toRead;
-    readOut.value = toRead;
-    return true;
-  }
-
-  @override
-  bool closeHandle(int handle) {
-    final entry = _handles.remove(handle);
-    if (entry == null || entry.name.contains('close_fail')) {
-      _lastError = 6;
-      return false;
-    }
-    return true;
-  }
-
-  @override
-  int get lastError => _lastError;
-
-  @override
-  String formatMessage(int code, Pointer<Uint16> buffer, int bufferUnits) =>
-      'Fake Win32 error $code';
 }
