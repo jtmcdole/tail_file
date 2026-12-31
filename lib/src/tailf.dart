@@ -36,10 +36,12 @@ abstract class TailFile {
   /// parent directory is watched so log rotations (rename and recreate, delete
   /// and recreate, or atomic rename onto the target) reopen and continue
   /// tailing from byte `0`. Re-pointing the symlink itself is not followed.
-  /// Transient [FileSystemException]s while reopening a rotated replacement
-  /// are retried on subsequent events. Because `dart:io` does not expose file
-  /// inodes, multiple rotations occurring within a single event-processing
-  /// window may replay the newest replacement file.
+  /// On Windows, `dart:io`'s `File.open` does not set `FILE_SHARE_DELETE`, so
+  /// another process cannot rename or delete the file while [TailFile] holds
+  /// it open. Transient [FileSystemException]s while reopening a rotated
+  /// replacement are retried on subsequent events. Because `dart:io` does not
+  /// expose file inodes, multiple rotations occurring within a single
+  /// event-processing window may replay the newest replacement file.
   ///
   /// When the file shrinks in place below [position], [truncatePosition]
   /// controls whether reading restarts from byte `0` ([TailPosition.start],
