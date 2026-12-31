@@ -297,6 +297,9 @@ final class InterceptFile implements File {
   Future<bool> exists() => onExists != null ? onExists!() : _inner.exists();
 
   @override
+  Future<int> length() => _inner.length();
+
+  @override
   Future<String> resolveSymbolicLinks() => _inner.resolveSymbolicLinks();
 
   @override

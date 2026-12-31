@@ -36,12 +36,12 @@ abstract class TailFile {
   /// parent directory is watched so log rotations (rename and recreate, delete
   /// and recreate, or atomic rename onto the target) reopen and continue
   /// tailing from byte `0`. Re-pointing the symlink itself is not followed.
-  /// On Windows, `dart:io`'s `File.open` does not set `FILE_SHARE_DELETE`, so
-  /// another process cannot rename or delete the file while [TailFile] holds
-  /// it open. Transient [FileSystemException]s while reopening a rotated
-  /// replacement are retried on subsequent events. Because `dart:io` does not
-  /// expose file inodes, multiple rotations occurring within a single
-  /// event-processing window may replay the newest replacement file.
+  /// On Windows, `dart:io`'s `File.open` uses CRT `_wopen` without
+  /// `FILE_SHARE_DELETE`, so another process cannot rename or delete the file
+  /// while [TailFile] holds it open. Transient [FileSystemException]s while
+  /// reopening a rotated replacement are retried on subsequent events. Because
+  /// `dart:io` does not expose file inodes, multiple rotations occurring within
+  /// a single event-processing window may replay the newest replacement file.
   ///
   /// When the file shrinks in place below [position], [truncatePosition]
   /// controls whether reading restarts from byte `0` ([TailPosition.start],
@@ -225,21 +225,49 @@ final class _TailFile implements TailFile {
 
   Future<void> _handleCreated() async {
     final raf = _randomAccessFile;
-    // macOS FSEvents keeps the Created flag set on subsequent writes to a
-    // recently created file; treat same-length creates as in-place modifies.
-    if (raf != null && Platform.isMacOS && await _sameFileLength(raf)) {
+    // macOS FSEvents coalesces rename+recreate into Create and keeps the
+    // Created flag set on subsequent writes to recently created files.
+    if (raf != null && Platform.isMacOS && await _isSameOpenFile(raf)) {
+      if (_closed) return;
       await _handleModify();
       return;
     }
+    if (_closed) return;
     await _handleReplaced();
   }
 
-  Future<bool> _sameFileLength(RandomAccessFile raf) async {
+  Future<bool> _isSameOpenFile(RandomAccessFile raf) async {
     try {
-      return await _targetFile.length() == await raf.length();
+      final targetLength = await _targetFile.length();
+      final rafLength = await raf.length();
+      if (targetLength != rafLength || targetLength == 0) return false;
+      if (rafLength != _position) return true;
+      return await _matchesPrefix(raf, min(targetLength, 256));
     } on FileSystemException {
       return false;
     }
+  }
+
+  Future<bool> _matchesPrefix(RandomAccessFile raf, int count) async {
+    await raf.setPosition(0);
+    final Uint8List rafHead;
+    try {
+      rafHead = await raf.read(count);
+    } finally {
+      await raf.setPosition(_position);
+    }
+    final targetRaf = await _targetFile.open();
+    final Uint8List targetHead;
+    try {
+      targetHead = await targetRaf.read(count);
+    } finally {
+      await targetRaf.close();
+    }
+    if (rafHead.length != targetHead.length) return false;
+    for (var i = 0; i < rafHead.length; i++) {
+      if (rafHead[i] != targetHead[i]) return false;
+    }
+    return true;
   }
 
   Future<void> _handleModify() async {

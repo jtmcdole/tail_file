@@ -204,8 +204,8 @@ void _registerRotationRecoveryTests() {
 
     test(
       'deleting the watched parent directory emits FileSystemException and closes',
-      // ReadDirectoryChangesW holds an open handle to watchedDir on Windows,
-      // preventing directory deletion while watched (errno 32).
+      // On Windows, app.log inside watchedDir is opened via _wopen without
+      // FILE_SHARE_DELETE, preventing recursive deletion while open (errno 32).
       testOn: '!windows',
       () async {
         final watchedDir = await f.temp.createTemp('watched-');
