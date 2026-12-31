@@ -1,7 +1,7 @@
 name: tailf
 description: A pure dart implementation of `tail -f` providing a stream of
   `Uint8List`, `String`, or split by lines.
-version: 1.1.2
+version: 2.0.0
 repository: https://github.com/jtmcdole/tail_file
 issue_tracker: https://github.com/jtmcdole/tail_file/issues
 
