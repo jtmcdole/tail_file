@@ -5,6 +5,9 @@ import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
+import 'random_access_reader.dart';
+import 'win32_file.dart';
+
 /// Where [TailFile] positions its read cursor.
 enum TailPosition {
   /// The beginning of the file (byte `0`).
@@ -36,12 +39,14 @@ abstract class TailFile {
   /// parent directory is watched so log rotations (rename and recreate, delete
   /// and recreate, or atomic rename onto the target) reopen and continue
   /// tailing from byte `0`. Re-pointing the symlink itself is not followed.
-  /// On Windows, `dart:io`'s `File.open` uses CRT `_wopen` without
-  /// `FILE_SHARE_DELETE`, so another process cannot rename or delete the file
-  /// while [TailFile] holds it open. Transient [FileSystemException]s while
-  /// reopening a rotated replacement are retried on subsequent events. Because
-  /// `dart:io` does not expose file inodes, multiple rotations occurring within
-  /// a single event-processing window may replay the newest replacement file.
+  /// On Windows, native `dart:io` files are opened with
+  /// `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`, allowing other
+  /// processes to rename, delete, or replace the file using
+  /// `FILE_RENAME_FLAG_POSIX_SEMANTICS` while [TailFile] holds it open.
+  /// Transient [FileSystemException]s while reopening a rotated replacement
+  /// are retried on subsequent events. Because `dart:io` does not expose file
+  /// inodes, multiple rotations occurring within a single event-processing
+  /// window may replay the newest replacement file.
   ///
   /// When the file shrinks in place below [position], [truncatePosition]
   /// controls whether reading restarts from byte `0` ([TailPosition.start],
@@ -79,6 +84,7 @@ final class _TailFile implements TailFile {
   final TailPosition initialPosition;
   final TailPosition truncatePosition;
   final TruncateCallback? onTruncate;
+  final RandomAccessOpener _opener;
 
   late final String _targetPath;
   late final File _targetFile;
@@ -92,7 +98,7 @@ final class _TailFile implements TailFile {
 
   StreamIterator<FileSystemEvent>? _events;
   Completer<void>? _resume;
-  RandomAccessFile? _randomAccessFile;
+  RandomAccessReader? _reader;
   Future<void>? _loopFuture;
   Future<void>? _stopFuture;
   bool _closed = false;
@@ -106,7 +112,8 @@ final class _TailFile implements TailFile {
     required this.initialPosition,
     required this.truncatePosition,
     required this.onTruncate,
-  });
+    RandomAccessOpener? opener,
+  }) : _opener = opener ?? createRandomAccessOpener();
 
   @override
   Stream<Uint8List> get stream => _controller.stream;
@@ -135,6 +142,7 @@ final class _TailFile implements TailFile {
     _wake();
     await _cancelEvents();
     await _loopFuture;
+    await _opener.dispose();
   }
 
   void _wake() {
@@ -156,9 +164,9 @@ final class _TailFile implements TailFile {
   }
 
   Future<void> _closeFile() async {
-    final raf = _randomAccessFile;
-    _randomAccessFile = null;
-    await raf?.close();
+    final reader = _reader;
+    _reader = null;
+    await reader?.close();
   }
 
   void _emit(Uint8List bytes) {
@@ -177,14 +185,14 @@ final class _TailFile implements TailFile {
   bool _matchesTarget(String? eventPath) =>
       eventPath != null && p.equals(eventPath, _targetPath);
 
-  Future<void> _readAvailable(RandomAccessFile raf) async {
-    final length = await raf.length();
+  Future<void> _readAvailable(RandomAccessReader reader) async {
+    final length = await reader.length();
     var remaining = length - _position;
     while (remaining > 0 && !_closed) {
       await _waitIfPaused();
       if (_closed) return;
       final chunkSize = min(remaining, _readChunkSize);
-      final bytes = await raf.read(chunkSize);
+      final bytes = await reader.read(chunkSize);
       if (_closed || bytes.isEmpty) return;
       _position += bytes.length;
       remaining -= bytes.length;
@@ -195,21 +203,21 @@ final class _TailFile implements TailFile {
   Future<void> _reopenAndRead() async {
     if (_closed) return;
     _position = 0;
-    final RandomAccessFile raf;
+    final RandomAccessReader reader;
     try {
-      raf = _randomAccessFile = await _targetFile.open();
+      reader = _reader = await _opener.open(_targetFile);
     } on FileSystemException {
       return;
     }
     if (_closed) return;
-    await _readAvailable(raf);
+    await _readAvailable(reader);
   }
 
   Future<void> _handleRemoved() async {
-    final raf = _randomAccessFile;
-    if (raf != null) {
+    final reader = _reader;
+    if (reader != null) {
       try {
-        await _readAvailable(raf);
+        await _readAvailable(reader);
       } on FileSystemException {
         // Ignore read failures if the platform invalidated the removed handle.
       }
@@ -224,10 +232,10 @@ final class _TailFile implements TailFile {
   }
 
   Future<void> _handleCreated() async {
-    final raf = _randomAccessFile;
+    final reader = _reader;
     // macOS FSEvents coalesces rename+recreate into Create and keeps the
     // Created flag set on subsequent writes to recently created files.
-    if (raf != null && Platform.isMacOS && await _isSameOpenFile(raf)) {
+    if (reader != null && Platform.isMacOS && await _isSameOpenFile(reader)) {
       if (_closed) return;
       await _handleModify();
       return;
@@ -236,48 +244,48 @@ final class _TailFile implements TailFile {
     await _handleReplaced();
   }
 
-  Future<bool> _isSameOpenFile(RandomAccessFile raf) async {
+  Future<bool> _isSameOpenFile(RandomAccessReader reader) async {
     try {
       final targetLength = await _targetFile.length();
-      final rafLength = await raf.length();
-      if (targetLength != rafLength || targetLength == 0) return false;
-      if (rafLength != _position) return true;
-      return await _matchesPrefix(raf, min(targetLength, 256));
+      final readerLength = await reader.length();
+      if (targetLength != readerLength || targetLength == 0) return false;
+      if (readerLength != _position) return true;
+      return await _matchesPrefix(reader, min(targetLength, 256));
     } on FileSystemException {
       return false;
     }
   }
 
-  Future<bool> _matchesPrefix(RandomAccessFile raf, int count) async {
-    await raf.setPosition(0);
-    final Uint8List rafHead;
+  Future<bool> _matchesPrefix(RandomAccessReader reader, int count) async {
+    await reader.setPosition(0);
+    final Uint8List openHead;
     try {
-      rafHead = await raf.read(count);
+      openHead = await reader.read(count);
     } finally {
-      await raf.setPosition(_position);
+      await reader.setPosition(_position);
     }
-    final targetRaf = await _targetFile.open();
+    final targetReader = await _opener.open(_targetFile);
     final Uint8List targetHead;
     try {
-      targetHead = await targetRaf.read(count);
+      targetHead = await targetReader.read(count);
     } finally {
-      await targetRaf.close();
+      await targetReader.close();
     }
-    if (rafHead.length != targetHead.length) return false;
-    for (var i = 0; i < rafHead.length; i++) {
-      if (rafHead[i] != targetHead[i]) return false;
+    if (openHead.length != targetHead.length) return false;
+    for (var i = 0; i < openHead.length; i++) {
+      if (openHead[i] != targetHead[i]) return false;
     }
     return true;
   }
 
   Future<void> _handleModify() async {
-    final raf = _randomAccessFile;
-    if (raf == null) {
+    final reader = _reader;
+    if (reader == null) {
       await _reopenAndRead();
       return;
     }
 
-    final length = await raf.length();
+    final length = await reader.length();
     if (_closed) return;
     if (length < _position) {
       onTruncate?.call(_position, length);
@@ -286,11 +294,11 @@ final class _TailFile implements TailFile {
         .start => 0,
         .end => length,
       };
-      await raf.setPosition(_position);
+      await reader.setPosition(_position);
       if (_closed) return;
     }
 
-    await _readAvailable(raf);
+    await _readAvailable(reader);
   }
 
   Future<void> _handleEvent(FileSystemEvent event) async {
@@ -314,9 +322,13 @@ final class _TailFile implements TailFile {
   }
 
   Future<void> _start() async {
+    (Object, StackTrace)? fatalError;
     try {
       if (!await file.exists()) {
-        _emitError(ArgumentError('file does not exist: ${file.path}'));
+        fatalError = (
+          ArgumentError('file does not exist: ${file.path}'),
+          StackTrace.current,
+        );
         return;
       }
       if (_closed) return;
@@ -326,15 +338,15 @@ final class _TailFile implements TailFile {
       _targetFile = File(_targetPath);
       final watchDir = Directory(p.dirname(_targetPath));
 
-      final raf = _randomAccessFile = await _targetFile.open();
+      final reader = _reader = await _opener.open(_targetFile);
       if (_closed) return;
 
       switch (initialPosition) {
         case .start:
           _position = 0;
         case .end:
-          _position = await raf.length();
-          await raf.setPosition(_position);
+          _position = await reader.length();
+          await reader.setPosition(_position);
       }
       if (_closed) return;
 
@@ -347,7 +359,7 @@ final class _TailFile implements TailFile {
       // keeps an early watcher error from going unhandled if the read throws.
       final firstEvent = events.moveNext()..ignore();
 
-      await _readAvailable(raf);
+      await _readAvailable(reader);
       if (_closed) return;
 
       var hasNext = await firstEvent;
@@ -356,18 +368,23 @@ final class _TailFile implements TailFile {
         hasNext = await events.moveNext();
       }
       if (!_closed) {
-        _emitError(
+        fatalError = (
           FileSystemException(
             'Directory watcher ended unexpectedly',
             watchDir.path,
           ),
+          StackTrace.current,
         );
       }
     } catch (e, s) {
-      _emitError(e, s);
+      fatalError = (e, s);
     } finally {
       await _cancelEvents();
       await _closeFile();
+      await _opener.dispose();
+      if (fatalError case (final error, final stackTrace)) {
+        _emitError(error, stackTrace);
+      }
     }
   }
 }
