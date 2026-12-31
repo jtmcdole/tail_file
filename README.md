@@ -1,64 +1,93 @@
 # Tail File
 
-So you want to continuously read from a file like `tail -f` on Linux, but you
-want to stay in dart. This is the package for you.
+Read from a growing file like `tail -F` in pure Dart, across Linux, macOS, and
+Windows.
 
-Why does this package exist? I wanted to parse structured log lines from a
-running service. I also wanted to watch for new files being created; so bonus:
-you can use `WatchPath`.
+This package exists to parse structured log streams from long-running services.
+It also includes `WatchPath` for watching a directory for new files matching a
+pattern.
 
-Run into a problem? File a bug or send a PR.
+Run into a problem? File an issue or send a PR.
 
-## Bytes?
+## Usage
+
+### Bytes, strings, or lines
 
 ```dart
-final tail = TailFile(File('/var/log/syslog'));
-await for (var line in tail.stream) {
-  print('system log: $line');
+import 'dart:io';
+import 'package:tailf/tailf.dart';
+
+Future<void> main() async {
+  final tail = TailFile(File('/var/log/syslog'));
+
+  // Stream<Uint8List>: tail.stream
+  // Stream<String>:    tail.asStrings
+  // Stream<String>:    tail.asLines
+  await for (final line in tail.asLines) {
+    print(line);
+  }
 }
 ```
 
-## Strings?
+### Start position, truncation, and rotation
+
+By default, `TailFile` starts at the end of the file (`TailPosition.end`) and
+restarts from byte `0` (`TailPosition.start`) when the file shrinks in place.
+
+Pass `initialPosition: .start` to emit existing contents first, or
+`truncatePosition: .end` to skip replaying front-trimmed logs:
 
 ```dart
-final tail = TailFile(File('/var/log/syslog'));
-await for (var line in tail.asStrings) {
-  print('system log: $line');
+final tail = TailFile(
+  File('/var/log/apcupsd.events'),
+  initialPosition: .start,
+  truncatePosition: .end,
+  onTruncate: (previousPosition, newLength) {
+    stderr.writeln('truncated from $previousPosition to $newLength bytes');
+  },
+);
+```
+
+`TailFile` watches the resolved file's parent directory so log rotations
+(rename-and-recreate, delete-and-recreate, and atomic replacement) reopen and
+continue from byte `0`. On Windows, native `dart:io` files are opened with
+`FILE_SHARE_DELETE` on a worker isolate so external processes can rotate or
+delete open log files. Call `await tail.close()` to stop tailing and release
+resources.
+
+### Watch a directory for matching files
+
+```dart
+final dir = Directory('/path/to/folder');
+await for (final record in WatchPath().forPattern(dir, RegExp(r'file-.*'))) {
+  print('matched ${record.file.path} (existed: ${record.existed})');
 }
 ```
 
-## Lines?
+## Command-line tool
 
-```dart
-final tail = TailFile(File('/var/log/syslog'));
-await for (var line in tail.asLines) {
-  print('system log: $line');
-}
+```sh
+dart pub global activate tailf
+tailf -t -f /var/log/syslog
 ```
 
-## Watch files for changes?
+Flags:
 
-```dart
-for (var record in WatchPath()
-    .forPattern(Directory('/path/to/folder', RegExp(r'file-.*')))) {
-  print('new file detected: $record');
-}
-```
+- `-t`, `--debug-time`: prefix each line with an ISO-8601 timestamp.
+- `-f`, `--debug-file`: prefix each line with the file basename.
 
-## Coverage
+## Migrating from 1.x to 2.0
 
-Tested on Windows, Linux, and MacOS.
+Replace the `seekToEnd` boolean with `initialPosition`:
 
-```shell
-dart pub global activate coverde
-flutter test --coverage
-coverde check -i coverage/lcov.info 100
+- `TailFile(file, seekToEnd: true)` -> `TailFile(file)` or
+  `TailFile(file, initialPosition: .end)`
+- `TailFile(file, seekToEnd: false)` -> `TailFile(file, initialPosition: .start)`
 
-lib/src/extensions.dart (100.00% - 2/2)
-lib/tailf.dart (100.00% - 3/3)
-lib/src/tailf.dart (100.00% - 33/33)
-lib/src/watch_path.dart (100.00% - 22/22)
+## Testing
 
-GLOBAL:
-100.00% - 60/60
+Tested on Linux, Windows, and macOS:
+
+```sh
+dart test
 ```
