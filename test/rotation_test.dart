@@ -270,6 +270,9 @@ void _registerRotationRecoveryTests() {
             collector = _LineCollector(f.tail);
             await waitForPosition(f.tail, 5);
 
+            watcher.add(FileSystemDeleteEvent(canonicalPath, false));
+            await waitForPosition(f.tail, 0);
+
             await realFile.writeAsString('recovered\n');
             // Create triggers reopen #2 which fails transiently.
             watcher.add(FileSystemCreateEvent(canonicalPath, false));
