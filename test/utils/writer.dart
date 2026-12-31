@@ -1,58 +1,64 @@
 import 'dart:convert';
 import 'dart:io';
 
-void main(List<String> args) async {
+void main() async {
   File? file;
   IOSink? sink;
 
-  sendStatus(String status) {
+  void sendStatus(String status) {
     stdout.writeln(json.encode({'status': status}));
   }
 
   sendStatus('ready');
-  await for (var line in utf8.decoder.bind(stdin).transform(LineSplitter())) {
-    final cmd = json.decode(line);
-    switch (cmd['cmd']) {
-      case 'open':
-        file = await File(cmd['data']).create();
-        sink = file.openWrite(
-            mode: cmd['flag'] == 'truncate' ? FileMode.write : FileMode.append);
-        sendStatus('opened file $file');
+  await for (final line
+      in utf8.decoder.bind(stdin).transform(LineSplitter())) {
+    if (json.decode(line) case final Map<String, Object?> cmd) {
+      switch (cmd) {
+        case {'cmd': 'open', 'data': final String filePath}:
+          final opened = file = await File(filePath).create();
+          sink = opened.openWrite(
+              mode:
+                  cmd['flag'] == 'truncate' ? FileMode.write : FileMode.append);
+          sendStatus('opened file $opened');
 
-      case 'close':
-        await sink?.close();
-        sink = null;
-        sendStatus('closed sink');
+        case {'cmd': 'close'}:
+          await sink?.close();
+          sink = null;
+          sendStatus('closed sink');
 
-      case 'flush':
-        await sink?.flush();
-        sendStatus('flushed sink');
+        case {'cmd': 'flush'}:
+          await sink?.flush();
+          sendStatus('flushed sink');
 
-      case 'delete':
-        final xFile = File(cmd['data']);
-        await xFile.delete();
-        sendStatus('deleted $xFile');
+        case {'cmd': 'delete', 'data': final String filePath}:
+          final xFile = File(filePath);
+          await xFile.delete();
+          sendStatus('deleted $xFile');
 
-      case 'sleep':
-        final time = Duration(milliseconds: cmd['data']);
-        await Future.delayed(time);
-        sendStatus('slept $time');
+        case {'cmd': 'sleep', 'data': final int ms}:
+          final time = Duration(milliseconds: ms);
+          await Future<void>.delayed(time);
+          sendStatus('slept $time');
 
-      case 'write64':
-        if (file == null) throw "must open a file first";
-        sink ??= file.openWrite(mode: FileMode.append);
-        final data = base64Decode(cmd['data']);
-        sink.add(data);
-        sendStatus('wrote(binary): $data');
+        case {'cmd': 'write64', 'data': final String encoded}:
+          final currentFile = file;
+          if (currentFile == null) throw 'must open a file first';
+          final activeSink =
+              sink ??= currentFile.openWrite(mode: FileMode.append);
+          final data = base64Decode(encoded);
+          activeSink.add(data);
+          sendStatus('wrote(binary): $data');
 
-      case 'quit':
-        if (sink != null) await sink.close();
-        sendStatus('quitting');
-        exit(0);
+        case {'cmd': 'quit'}:
+          await sink?.close();
+          sink = null;
+          sendStatus('quitting');
+          exit(0);
 
-      default:
-        sendStatus('command not found: $cmd');
+        default:
+          sendStatus('command not found: $cmd');
+      }
     }
   }
-  if (sink != null) await sink.close();
+  await sink?.close();
 }

@@ -21,7 +21,7 @@ class WatchPathBase implements WatchPath {
             signaled = true;
             controller.add((file: File(event.path), existed: false));
           }
-        }, onError: (e, s) {
+        }, onError: (Object e, StackTrace s) {
           if (!controller.isClosed) controller.addError(e, s);
         });
 

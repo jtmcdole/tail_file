@@ -23,7 +23,7 @@ void main() {
     tearDown(() async {
       await writer.quit();
       await tail.close();
-      await Future.delayed(Duration(milliseconds: 100));
+      await Future<void>.delayed(Duration(milliseconds: 100));
       await temp.delete(recursive: true);
     });
 
@@ -45,7 +45,7 @@ void main() {
       final emitted = <Uint8List>[];
       tail = TailFile(File(filePath));
       tail.stream.listen((data) => emitted.add(data));
-      await Future.delayed(Duration(milliseconds: 50));
+      await Future<void>.delayed(Duration(milliseconds: 50));
 
       expect(tail.position, equals(11));
     });
@@ -62,7 +62,7 @@ void main() {
       tail = TailFile(File(filePath));
       tail.stream.listen((data) => emitted.add(data));
 
-      await Future.delayed(Duration(milliseconds: 100));
+      await Future<void>.delayed(Duration(milliseconds: 100));
 
       await writer.open(filePath);
       await writer.write('1234');
@@ -70,7 +70,7 @@ void main() {
       await writer.close();
       await writer.quit();
 
-      await Future.delayed(Duration(milliseconds: 100));
+      await Future<void>.delayed(Duration(milliseconds: 100));
 
       expect(emitted, [Uint8List.fromList('1234'.codeUnits)]);
     });
@@ -90,7 +90,7 @@ void main() {
       await writer.write('second line\n');
       await writer.flush();
 
-      await Future.delayed(Duration(milliseconds: 100));
+      await Future<void>.delayed(Duration(milliseconds: 100));
 
       print(
           '[${DateTime.now().millisecondsSinceEpoch} test]: starting TailFile');
@@ -99,7 +99,7 @@ void main() {
       tail = TailFile(File(filePath));
       tail.stream.listen((data) => emitted.add(data));
 
-      await Future.delayed(Duration(milliseconds: 100));
+      await Future<void>.delayed(Duration(milliseconds: 100));
 
       await writer.write('1234');
       await writer.flush();
@@ -111,7 +111,7 @@ void main() {
       expect(await writer.exitCode, 0);
 
       // Delay for macos (sigh)
-      await Future.delayed(Duration(milliseconds: 200));
+      await Future<void>.delayed(Duration(milliseconds: 200));
 
       expect(emitted, [Uint8List.fromList('1234'.codeUnits)]);
     });
@@ -128,7 +128,7 @@ void main() {
       tail = TailFile(File(filePath));
       tail.stream.listen((data) => emitted.add(data));
 
-      await Future.delayed(Duration(milliseconds: 100));
+      await Future<void>.delayed(Duration(milliseconds: 100));
 
       await writer.open(filePath, flag: 'truncate');
       await writer.write('1234');
@@ -137,7 +137,7 @@ void main() {
       await writer.quit();
 
       // Delay for macos (sigh)
-      await Future.delayed(Duration(milliseconds: 500));
+      await Future<void>.delayed(Duration(milliseconds: 500));
 
       expect(emitted, [Uint8List.fromList('1234'.codeUnits)]);
       expect(await File(filePath).readAsString(), '1234');
@@ -162,7 +162,7 @@ void main() {
       await writer.quit();
 
       // Delay for macos (sigh)
-      await Future.delayed(Duration(milliseconds: 200));
+      await Future<void>.delayed(Duration(milliseconds: 200));
 
       expect(emitted, [
         Uint8List.fromList('first line\nsecond line\n'.codeUnits),
@@ -189,7 +189,7 @@ void main() {
       await writer.quit();
 
       // Delay for macos (sigh)
-      await Future.delayed(Duration(milliseconds: 200));
+      await Future<void>.delayed(Duration(milliseconds: 200));
 
       expect(emitted, ['1234\n5678']);
     });
@@ -205,7 +205,7 @@ void main() {
       tail.asLines.listen((data) => emitted.add(data));
 
       await writer.open(filePath);
-      await Future.delayed(Duration(milliseconds: 100));
+      await Future<void>.delayed(Duration(milliseconds: 100));
 
       await writer.write('1234\n5678\n');
       await writer.flush();
@@ -213,7 +213,7 @@ void main() {
       await writer.quit();
 
       // Delay for macos (sigh)
-      await Future.delayed(Duration(milliseconds: 200));
+      await Future<void>.delayed(Duration(milliseconds: 200));
 
       expect(emitted, ['1234', '5678']);
     });
@@ -241,18 +241,18 @@ void main() {
       tail.asLines.listen(s1.add);
       tail2.asLines.listen(s2.add);
 
-      await Future.delayed(
+      await Future<void>.delayed(
           Duration(milliseconds: 100)); // wait for tails to start
 
       // Write to file 2. tail should ignore, tail2 should see.
       await writeLineAndClose(file1, 'l1f1');
       await writeLineAndClose(file2, 'l1f2');
 
-      await Future.delayed(Duration(milliseconds: 200));
+      await Future<void>.delayed(Duration(milliseconds: 200));
       await writeLineAndClose(file1, 'l2f1');
       await writeLineAndClose(file2, 'l2f2');
 
-      await Future.delayed(Duration(milliseconds: 200));
+      await Future<void>.delayed(Duration(milliseconds: 200));
 
       // Write to file 1. tail2 should ignore, tail should see.
 
@@ -321,8 +321,7 @@ class LoneWriter {
   }
 
   Future<String> open(String file, {String? flag}) {
-    _send(json
-        .encode({'cmd': 'open', 'data': file, if (flag != null) 'flag': flag}));
+    _send(json.encode({'cmd': 'open', 'data': file, 'flag': ?flag}));
     return _logWriter(nextLine);
   }
 
