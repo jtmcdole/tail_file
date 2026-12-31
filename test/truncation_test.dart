@@ -115,36 +115,52 @@ void _registerTruncationTests() {
     );
 
     test(
-      'truncation seeks existing handle without reopening deleted path',
+      'truncation seeks existing handle without reopening the file',
       () async {
-        final filePath = path.join(f.temp.path, 'trunc_delete_race');
+        final filePath = path.join(f.temp.path, 'trunc_seek_in_place');
         await writeLineAndClose(
           f.writer,
           filePath,
           'a long initial line that shrinks',
         );
 
+        var openCalls = 0;
         final emitted = <String>[];
         final errors = <Object>[];
         final received = Completer<void>();
 
-        f.tail = TailFile(
-          File(filePath),
-          truncatePosition: .start,
-          onTruncate: (_, _) => File(filePath).deleteSync(),
-        );
-        f.tail.asLines.listen((line) {
-          emitted.add(line);
-          if (!received.isCompleted) received.complete();
-        }, onError: errors.add);
-        await waitForPosition(f.tail, 33);
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await withInterceptedFile(
+          filePath,
+          wrapFile: (real) => InterceptFile(
+            real,
+            onOpen: (inner, mode) {
+              openCalls++;
+              if (openCalls > 1) {
+                throw PathNotFoundException(
+                  inner.path,
+                  const OSError('Should not reopen on truncation', 2),
+                );
+              }
+              return inner.open(mode: mode);
+            },
+          ),
+          body: () async {
+            f.tail = TailFile(File(filePath), truncatePosition: .start);
+            f.tail.asLines.listen((line) {
+              emitted.add(line);
+              if (!received.isCompleted) received.complete();
+            }, onError: errors.add);
+            await waitForPosition(f.tail, 33);
+            await Future<void>.delayed(const Duration(milliseconds: 50));
 
-        await f.writer.rewrite(filePath, 'short\n');
-        await received.future.timeout(const Duration(seconds: 2));
+            await f.writer.rewrite(filePath, 'short\n');
+            await received.future.timeout(const Duration(seconds: 2));
+          },
+        );
         await f.writer.close();
         await f.writer.quit();
 
+        expect(openCalls, 1);
         expect(errors, isEmpty);
         expect(emitted, ['short']);
       },

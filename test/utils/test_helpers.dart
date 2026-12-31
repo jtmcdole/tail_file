@@ -52,12 +52,17 @@ final class LoneWriter {
     if (_consumedLines < processLines.length) {
       return processLines[_consumedLines++];
     }
+    if (_exited) {
+      throw StateError('writer.dart already exited: $_stderr');
+    }
     _nextLine = Completer<String>();
     return _nextLine.future;
   }
 
   int _consumedLines = 0;
   var _nextLine = Completer<String>();
+  final _stderr = StringBuffer();
+  bool _exited = false;
 
   Future<int> get exitCode => _process!.exitCode;
   int get pid => _process!.pid;
@@ -66,16 +71,28 @@ final class LoneWriter {
     _process = await Process.start('dart', [
       path.join('test', 'utils', 'writer.dart'),
     ]);
-    utf8.decoder.bind(_process!.stdout).transform(LineSplitter()).listen((
-      line,
-    ) {
-      if (line.isEmpty) return;
-      processLines.add(line);
-      if (!_nextLine.isCompleted) {
-        _consumedLines++;
-        _nextLine.complete(line);
-      }
-    });
+    utf8.decoder.bind(_process!.stderr).listen(_stderr.write);
+    utf8.decoder
+        .bind(_process!.stdout)
+        .transform(LineSplitter())
+        .listen(
+          (line) {
+            if (line.isEmpty) return;
+            processLines.add(line);
+            if (!_nextLine.isCompleted) {
+              _consumedLines++;
+              _nextLine.complete(line);
+            }
+          },
+          onDone: () {
+            _exited = true;
+            if (!_nextLine.isCompleted) {
+              _nextLine.completeError(
+                StateError('writer.dart exited unexpectedly: $_stderr'),
+              );
+            }
+          },
+        );
     return nextLine;
   }
 
@@ -143,7 +160,7 @@ final class LoneWriter {
   bool _hasQuit = false;
 
   Future<String> quit() async {
-    if (_hasQuit) return 'already quit';
+    if (_hasQuit || _exited) return 'already quit';
     _send(json.encode({'cmd': 'quit'}));
     _hasQuit = true;
     return _logWriter(nextLine);
@@ -278,6 +295,9 @@ final class InterceptFile implements File {
 
   @override
   Future<bool> exists() => onExists != null ? onExists!() : _inner.exists();
+
+  @override
+  Future<int> length() => _inner.length();
 
   @override
   Future<String> resolveSymbolicLinks() => _inner.resolveSymbolicLinks();
