@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as path;
 import 'package:tailf/tailf.dart';
@@ -181,11 +182,46 @@ Future<T> withInterceptedFile<T>(
   );
 }
 
+final class DelegateRaf implements RandomAccessFile {
+  final RandomAccessFile _inner;
+  final int? maxBytesPerRead;
+
+  DelegateRaf(this._inner, {this.maxBytesPerRead});
+
+  @override
+  Future<int> length() => _inner.length();
+
+  @override
+  Future<RandomAccessFile> setPosition(int position) =>
+      _inner.setPosition(position);
+
+  @override
+  Future<Uint8List> read(int count) {
+    final cap = maxBytesPerRead;
+    final actual = (cap != null && count > cap) ? cap : count;
+    return _inner.read(actual);
+  }
+
+  @override
+  Future<void> close() => _inner.close();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 final class InterceptFile implements File {
   final File _inner;
   final Future<bool> Function()? onExists;
+  final int? maxBytesPerRead;
 
-  InterceptFile(this._inner, {this.onExists});
+  InterceptFile(this._inner, {this.onExists, this.maxBytesPerRead});
+
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async {
+    final raf = await _inner.open(mode: mode);
+    if (maxBytesPerRead == null) return raf;
+    return DelegateRaf(raf, maxBytesPerRead: maxBytesPerRead);
+  }
 
   @override
   Future<bool> exists() => onExists != null ? onExists!() : _inner.exists();
