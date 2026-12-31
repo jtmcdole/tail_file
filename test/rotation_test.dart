@@ -27,9 +27,7 @@ void _registerBasicRotationTests() {
       return collector;
     }
 
-    // Live rename/delete of an open file requires POSIX sharing semantics;
-    // dart:io's File.open on Windows omits FILE_SHARE_DELETE (errno 32).
-    test('follows rotate-by-rename (tail -F)', testOn: '!windows', () async {
+    test('follows rotate-by-rename (tail -F)', () async {
       final filePath = path.join(f.temp.path, 'rotate.log');
       final rotatedPath = path.join(f.temp.path, 'rotate.log.1');
       await writeLineAndClose(f.writer, filePath, 'initial');
@@ -48,47 +46,40 @@ void _registerBasicRotationTests() {
       expect(collector.lines, ['before', 'after rotate', 'second line']);
     });
 
-    test(
-      'drains unread bytes on rotate before opening replacement',
-      testOn: '!windows',
-      () async {
-        final filePath = path.join(f.temp.path, 'drain_rotate.log');
-        final rotatedPath = path.join(f.temp.path, 'drain_rotate.log.1');
-        final realFile = File(filePath);
-        await realFile.writeAsString('init\n');
-        final canonicalPath = realFile.resolveSymbolicLinksSync();
+    test('drains unread bytes on rotate before opening replacement', () async {
+      final filePath = path.join(f.temp.path, 'drain_rotate.log');
+      final rotatedPath = path.join(f.temp.path, 'drain_rotate.log.1');
+      final realFile = File(filePath);
+      await realFile.writeAsString('init\n');
+      final canonicalPath = realFile.resolveSymbolicLinksSync();
 
-        final watcher = StreamController<FileSystemEvent>.broadcast();
-        late final _LineCollector collector;
+      final watcher = StreamController<FileSystemEvent>.broadcast();
+      late final _LineCollector collector;
 
-        await withInterceptedFile(
-          filePath,
-          fsWatch: (_, _, _) => watcher.stream,
-          body: () async {
-            f.tail = TailFile(File(filePath));
-            collector = _LineCollector(f.tail);
-            await waitForPosition(f.tail, 5);
+      await withInterceptedFile(
+        filePath,
+        fsWatch: (_, _, _) => watcher.stream,
+        body: () async {
+          f.tail = TailFile(File(filePath));
+          collector = _LineCollector(f.tail);
+          await waitForPosition(f.tail, 5);
 
-            await realFile.writeAsString(
-              'before-rotate\n',
-              mode: FileMode.append,
-            );
-            await realFile.rename(rotatedPath);
-            await realFile.writeAsString('after-rotate\n');
+          await realFile.writeAsString('before-rotate\n', mode: .append);
+          await realFile.rename(rotatedPath);
+          await realFile.writeAsString('after-rotate\n');
 
-            // Deliver move + create without an intervening modify event.
-            watcher.add(FileSystemMoveEvent(canonicalPath, false, rotatedPath));
-            watcher.add(FileSystemCreateEvent(canonicalPath, false));
-            await collector.waitForCount(2);
-          },
-        );
+          // Deliver move + create without an intervening modify event.
+          watcher.add(FileSystemMoveEvent(canonicalPath, false, rotatedPath));
+          watcher.add(FileSystemCreateEvent(canonicalPath, false));
+          await collector.waitForCount(2);
+        },
+      );
 
-        await watcher.close();
-        expect(collector.lines, ['before-rotate', 'after-rotate']);
-      },
-    );
+      await watcher.close();
+      expect(collector.lines, ['before-rotate', 'after-rotate']);
+    });
 
-    test('follows delete and recreate', testOn: '!windows', () async {
+    test('follows delete and recreate', () async {
       final filePath = path.join(f.temp.path, 'recreate.log');
       await writeLineAndClose(f.writer, filePath, 'initial');
 
@@ -104,50 +95,42 @@ void _registerBasicRotationTests() {
       expect(collector.lines, ['recreated']);
     });
 
-    test(
-      'follows atomic replace via rename onto target',
-      testOn: '!windows',
-      () async {
-        final filePath = path.join(f.temp.path, 'atomic.log');
-        final tmpPath = path.join(f.temp.path, 'atomic.log.tmp');
-        await writeLineAndClose(f.writer, filePath, 'initial');
+    test('follows atomic replace via rename onto target', () async {
+      final filePath = path.join(f.temp.path, 'atomic.log');
+      final tmpPath = path.join(f.temp.path, 'atomic.log.tmp');
+      await writeLineAndClose(f.writer, filePath, 'initial');
 
-        final collector = await startTailing(filePath, initialLength: 8);
+      final collector = await startTailing(filePath, initialLength: 8);
 
-        await writeLineAndClose(f.writer, tmpPath, 'replaced atomically');
-        await f.writer.rename(tmpPath, filePath);
-        await collector.waitForCount(1);
+      await writeLineAndClose(f.writer, tmpPath, 'replaced atomically');
+      await f.writer.rename(tmpPath, filePath);
+      await collector.waitForCount(1);
 
-        await writeLineAndClose(f.writer, filePath, 'after atomic');
-        await f.writer.quit();
-        await collector.waitForCount(2);
+      await writeLineAndClose(f.writer, filePath, 'after atomic');
+      await f.writer.quit();
+      await collector.waitForCount(2);
 
-        expect(collector.lines, ['replaced atomically', 'after atomic']);
-      },
-    );
+      expect(collector.lines, ['replaced atomically', 'after atomic']);
+    });
 
-    test(
-      'follows cross-directory rename onto target',
-      testOn: '!windows',
-      () async {
-        final otherDir = await f.temp.createTemp('other-');
-        final filePath = path.join(f.temp.path, 'cross.log');
-        final incomingPath = path.join(otherDir.path, 'incoming.log');
-        await writeLineAndClose(f.writer, filePath, 'initial');
+    test('follows cross-directory rename onto target', () async {
+      final otherDir = await f.temp.createTemp('other-');
+      final filePath = path.join(f.temp.path, 'cross.log');
+      final incomingPath = path.join(otherDir.path, 'incoming.log');
+      await writeLineAndClose(f.writer, filePath, 'initial');
 
-        final collector = await startTailing(filePath, initialLength: 8);
+      final collector = await startTailing(filePath, initialLength: 8);
 
-        await writeLineAndClose(f.writer, incomingPath, 'moved in');
-        await f.writer.rename(incomingPath, filePath);
-        await collector.waitForCount(1);
+      await writeLineAndClose(f.writer, incomingPath, 'moved in');
+      await f.writer.rename(incomingPath, filePath);
+      await collector.waitForCount(1);
 
-        await writeLineAndClose(f.writer, filePath, 'after move in');
-        await f.writer.quit();
-        await collector.waitForCount(2);
+      await writeLineAndClose(f.writer, filePath, 'after move in');
+      await f.writer.quit();
+      await collector.waitForCount(2);
 
-        expect(collector.lines, ['moved in', 'after move in']);
-      },
-    );
+      expect(collector.lines, ['moved in', 'after move in']);
+    });
 
     test('handles relative and non-normalized file paths', () async {
       final filePath = path.join(f.temp.path, 'relative.log');
@@ -181,19 +164,12 @@ void _registerBasicRotationTests() {
       await writeLineAndClose(f.writer, realPath, 'via symlink');
       await collector.waitForCount(1);
 
-      if (!Platform.isWindows) {
-        await f.writer.rename(realPath, rotatedPath);
-        await writeLineAndClose(f.writer, realPath, 'after target rotate');
-        await collector.waitForCount(2);
-      }
+      await f.writer.rename(realPath, rotatedPath);
+      await writeLineAndClose(f.writer, realPath, 'after target rotate');
+      await collector.waitForCount(2);
       await f.writer.quit();
 
-      expect(
-        collector.lines,
-        Platform.isWindows
-            ? ['via symlink']
-            : ['via symlink', 'after target rotate'],
-      );
+      expect(collector.lines, ['via symlink', 'after target rotate']);
     });
   });
 }
@@ -204,9 +180,6 @@ void _registerRotationRecoveryTests() {
 
     test(
       'deleting the watched parent directory emits FileSystemException and closes',
-      // On Windows, app.log inside watchedDir is opened via _wopen without
-      // FILE_SHARE_DELETE, preventing recursive deletion while open (errno 32).
-      testOn: '!windows',
       () async {
         final watchedDir = await f.temp.createTemp('watched-');
         final filePath = path.join(watchedDir.path, 'app.log');
@@ -223,14 +196,14 @@ void _registerRotationRecoveryTests() {
         await waitForPosition(f.tail, 8);
         await Future<void>.delayed(const Duration(milliseconds: 50));
 
-        await watchedDir.delete(recursive: true);
+        await _deleteWatchedDir(watchedDir, f.tail, done.future);
         await done.future.timeout(const Duration(seconds: 2));
 
         expect(errors, [
           isA<FileSystemException>().having(
             (e) => e.message,
             'message',
-            contains('watcher ended'),
+            contains('Directory watcher'),
           ),
         ]);
       },
@@ -337,7 +310,6 @@ void _registerRotationRecoveryTests() {
 
     test(
       'truncation concurrent delete recovers when file is recreated',
-      testOn: '!windows',
       () async {
         final filePath = path.join(f.temp.path, 'trunc_delete_recover');
         await writeLineAndClose(
@@ -358,7 +330,7 @@ void _registerRotationRecoveryTests() {
         await f.writer.rewrite(filePath, 'short\n');
         await collector.waitForCount(1);
         await f.writer.close();
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+        await waitForPosition(f.tail, 0);
 
         await writeLineAndClose(f.writer, filePath, 'after rotate');
         await f.writer.quit();
@@ -369,6 +341,27 @@ void _registerRotationRecoveryTests() {
       },
     );
   });
+}
+
+Future<void> _deleteWatchedDir(
+  Directory watchedDir,
+  TailFile tail,
+  Future<void> streamDone,
+) async {
+  try {
+    await watchedDir.delete(recursive: true);
+  } on FileSystemException catch (e) {
+    // On Windows, RemoveDirectoryW can briefly report ERROR_DIR_NOT_EMPTY (145)
+    // while TailFile closes the deleted child handle.
+    if (e.osError?.errorCode != 145) rethrow;
+    var done = false;
+    streamDone.whenComplete(() => done = true).ignore();
+    final deadline = DateTime.now().add(const Duration(seconds: 2));
+    while (!done && tail.position != 0 && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    await watchedDir.delete(recursive: true);
+  }
 }
 
 final class _LineCollector {
