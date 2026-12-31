@@ -10,15 +10,14 @@ void main() async {
   }
 
   sendStatus('ready');
-  await for (final line
-      in utf8.decoder.bind(stdin).transform(LineSplitter())) {
+  await for (final line in utf8.decoder.bind(stdin).transform(LineSplitter())) {
     if (json.decode(line) case final Map<String, Object?> cmd) {
       switch (cmd) {
         case {'cmd': 'open', 'data': final String filePath}:
           final opened = file = await File(filePath).create();
           sink = opened.openWrite(
-              mode:
-                  cmd['flag'] == 'truncate' ? FileMode.write : FileMode.append);
+            mode: cmd['flag'] == 'truncate' ? FileMode.write : FileMode.append,
+          );
           sendStatus('opened file $opened');
 
         case {'cmd': 'close'}:
@@ -43,8 +42,9 @@ void main() async {
         case {'cmd': 'write64', 'data': final String encoded}:
           final currentFile = file;
           if (currentFile == null) throw 'must open a file first';
-          final activeSink =
-              sink ??= currentFile.openWrite(mode: FileMode.append);
+          final activeSink = sink ??= currentFile.openWrite(
+            mode: FileMode.append,
+          );
           final data = base64Decode(encoded);
           activeSink.add(data);
           sendStatus('wrote(binary): $data');

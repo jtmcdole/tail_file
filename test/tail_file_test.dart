@@ -29,10 +29,7 @@ void main() {
 
     test("which doesn't exist puts an error on the stream", () {
       tail = TailFile(File(path.join(temp.path, 'missing')));
-      expect(
-        tail.stream,
-        emitsError(isArgumentError),
-      );
+      expect(tail.stream, emitsError(isArgumentError));
     });
 
     test("records end position of file", () async {
@@ -83,7 +80,8 @@ void main() {
       writer.logging = true;
 
       print(
-          '[${DateTime.now().millisecondsSinceEpoch} test]: launching external process writer');
+        '[${DateTime.now().millisecondsSinceEpoch} test]: launching external process writer',
+      );
       await writer.start();
       await writer.open(filePath);
       await writer.write('first line\n');
@@ -93,7 +91,8 @@ void main() {
       await Future<void>.delayed(Duration(milliseconds: 100));
 
       print(
-          '[${DateTime.now().millisecondsSinceEpoch} test]: starting TailFile');
+        '[${DateTime.now().millisecondsSinceEpoch} test]: starting TailFile',
+      );
 
       final emitted = <Uint8List>[];
       tail = TailFile(File(filePath));
@@ -106,7 +105,8 @@ void main() {
       await writer.close();
 
       print(
-          '[${DateTime.now().millisecondsSinceEpoch} test]: waiting writer exit');
+        '[${DateTime.now().millisecondsSinceEpoch} test]: waiting writer exit',
+      );
       await writer.quit();
       expect(await writer.exitCode, 0);
 
@@ -166,7 +166,7 @@ void main() {
 
       expect(emitted, [
         Uint8List.fromList('first line\nsecond line\n'.codeUnits),
-        Uint8List.fromList('1234'.codeUnits)
+        Uint8List.fromList('1234'.codeUnits),
       ]);
     });
 
@@ -242,7 +242,8 @@ void main() {
       tail2.asLines.listen(s2.add);
 
       await Future<void>.delayed(
-          Duration(milliseconds: 100)); // wait for tails to start
+        Duration(milliseconds: 100),
+      ); // wait for tails to start
 
       // Write to file 2. tail should ignore, tail2 should see.
       await writeLineAndClose(file1, 'l1f1');
@@ -290,12 +291,12 @@ class LoneWriter {
   Future<int> get exitCode => _process!.exitCode;
 
   Future<String> start() async {
-    _process = await Process.start(
-        'dart', [path.join('test', 'utils', 'writer.dart')]);
-    utf8.decoder
-        .bind(_process!.stdout)
-        .transform(LineSplitter())
-        .listen((line) {
+    _process = await Process.start('dart', [
+      path.join('test', 'utils', 'writer.dart'),
+    ]);
+    utf8.decoder.bind(_process!.stdout).transform(LineSplitter()).listen((
+      line,
+    ) {
       if (line.isEmpty) return;
       processLines.add(line);
       if (!_nextLine.isCompleted) {
@@ -315,7 +316,8 @@ class LoneWriter {
     if (logging) {
       final decode = json.decode(string);
       print(
-          '[${DateTime.now().millisecondsSinceEpoch} writer.dart]: ${decode['status']}');
+        '[${DateTime.now().millisecondsSinceEpoch} writer.dart]: ${decode['status']}',
+      );
     }
     return string;
   }
@@ -346,8 +348,12 @@ class LoneWriter {
   }
 
   Future<String> write(String string) {
-    _send(json.encode(
-        {'cmd': 'write64', 'data': base64.encode(utf8.encode(string))}));
+    _send(
+      json.encode({
+        'cmd': 'write64',
+        'data': base64.encode(utf8.encode(string)),
+      }),
+    );
     return _logWriter(nextLine);
   }
 

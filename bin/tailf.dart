@@ -31,10 +31,12 @@ void main(List<String> arguments) async {
     final filename = path.basename(filePath);
 
     final writer = switch ((debugTime, debugFile)) {
-      (true, true) => (String line) => stdout
-          .writeln('[${DateTime.now().toIso8601String()} $filename]: $line'),
-      (true, false) => (String line) =>
-          stdout.writeln('[${DateTime.now().toIso8601String()}]: $line'),
+      (true, true) => (String line) => stdout.writeln(
+        '[${DateTime.now().toIso8601String()} $filename]: $line',
+      ),
+      (true, false) => (String line) => stdout.writeln(
+        '[${DateTime.now().toIso8601String()}]: $line',
+      ),
       (false, true) => (String line) => stdout.writeln('[$filename]: $line'),
       (false, false) => (String line) => stdout.writeln(line),
     };

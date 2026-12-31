@@ -14,16 +14,20 @@ class WatchPathBase implements WatchPath {
     controller = StreamController<FileEvent>(
       onListen: () {
         bool signaled = false;
-        subscription =
-            dir.watch(events: FileSystemEvent.create).listen((event) {
-          if (event is! FileSystemCreateEvent) return;
-          if (pattern.firstMatch(event.path) != null) {
-            signaled = true;
-            controller.add((file: File(event.path), existed: false));
-          }
-        }, onError: (Object e, StackTrace s) {
-          if (!controller.isClosed) controller.addError(e, s);
-        });
+        subscription = dir
+            .watch(events: FileSystemEvent.create)
+            .listen(
+              (event) {
+                if (event is! FileSystemCreateEvent) return;
+                if (pattern.firstMatch(event.path) != null) {
+                  signaled = true;
+                  controller.add((file: File(event.path), existed: false));
+                }
+              },
+              onError: (Object e, StackTrace s) {
+                if (!controller.isClosed) controller.addError(e, s);
+              },
+            );
 
         () async {
           try {
@@ -42,8 +46,10 @@ class WatchPathBase implements WatchPath {
 
             if (controller.isClosed) return;
 
-            mergeSort(records,
-                compare: (l, r) => r.$2.difference(l.$2).inMilliseconds);
+            mergeSort(
+              records,
+              compare: (l, r) => r.$2.difference(l.$2).inMilliseconds,
+            );
 
             if (records.isNotEmpty && signaled == false) {
               controller.add((file: records.first.$1, existed: true));
