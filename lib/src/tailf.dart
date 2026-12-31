@@ -88,6 +88,7 @@ final class _TailFile implements TailFile {
 
   late final String _targetPath;
   late final File _targetFile;
+  late final Directory _watchDir;
 
   late final StreamController<Uint8List> _controller =
       StreamController<Uint8List>(
@@ -224,6 +225,14 @@ final class _TailFile implements TailFile {
       await _closeFile();
     }
     _position = 0;
+    // Windows DirectoryWatchHandle::IssueReadLocked silently drops re-arm
+    // failures when the parent directory is deleted right after a child file.
+    if (!_closed && !await _watchDir.exists()) {
+      throw FileSystemException(
+        'Directory watcher ended unexpectedly',
+        _watchDir.path,
+      );
+    }
   }
 
   Future<void> _handleReplaced() async {
@@ -336,7 +345,7 @@ final class _TailFile implements TailFile {
       _targetPath = p.normalize(await file.resolveSymbolicLinks());
       if (_closed) return;
       _targetFile = File(_targetPath);
-      final watchDir = Directory(p.dirname(_targetPath));
+      final watchDir = _watchDir = Directory(p.dirname(_targetPath));
 
       final reader = _reader = await _opener.open(_targetFile);
       if (_closed) return;
