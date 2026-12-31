@@ -75,7 +75,7 @@ void main() {
         final filePath = path.join(f.temp.path, 'close_before_listen');
         await writeLineAndClose(f.writer, filePath, 'initial');
 
-        f.tail = TailFile(File(filePath), seekToEnd: false);
+        f.tail = TailFile(File(filePath), initialPosition: .start);
         final closeFuture = f.tail.close();
         final done = Completer<void>();
         final emitted = <Uint8List>[];
@@ -93,7 +93,7 @@ void main() {
       await writeLineAndClose(f.writer, filePath, 'initial');
 
       final done = Completer<void>();
-      f.tail = TailFile(File(filePath), seekToEnd: false);
+      f.tail = TailFile(File(filePath), initialPosition: .start);
       f.tail.stream.listen((_) {}, onDone: done.complete);
       await f.tail.close().timeout(const Duration(seconds: 2));
       await done.future.timeout(const Duration(seconds: 2));
@@ -128,7 +128,7 @@ void main() {
         final filePath = path.join(f.temp.path, 'double_stream_getter');
         await writeLineAndClose(f.writer, filePath, 'initial');
 
-        f.tail = TailFile(File(filePath), seekToEnd: false);
+        f.tail = TailFile(File(filePath), initialPosition: .start);
         f.tail.stream;
         final s2 = f.tail.stream;
         expect(f.tail.position, 0);

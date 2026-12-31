@@ -139,7 +139,7 @@ void main() {
       await f.writer.close();
 
       final emitted = <Uint8List>[];
-      f.tail = TailFile(File(filePath), seekToEnd: false);
+      f.tail = TailFile(File(filePath), initialPosition: .start);
       f.tail.stream.listen((data) => emitted.add(data));
 
       await waitForPosition(f.tail, 23);

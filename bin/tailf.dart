@@ -27,7 +27,10 @@ void main(List<String> arguments) async {
   final debugFile = args.wasParsed('debug-file');
 
   logFile(String filePath) async {
-    final tail = TailFile(File(filePath));
+    final tail = TailFile(
+      File(filePath),
+      onTruncate: (_, _) => stderr.writeln('tailf: $filePath: file truncated'),
+    );
     final filename = path.basename(filePath);
 
     final writer = switch ((debugTime, debugFile)) {
