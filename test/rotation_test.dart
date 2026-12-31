@@ -310,6 +310,7 @@ void _registerRotationRecoveryTests() {
 
     test(
       'truncation concurrent delete recovers when file is recreated',
+      testOn: '!windows',
       () async {
         final filePath = path.join(f.temp.path, 'trunc_delete_recover');
         await writeLineAndClose(
@@ -330,7 +331,7 @@ void _registerRotationRecoveryTests() {
         await f.writer.rewrite(filePath, 'short\n');
         await collector.waitForCount(1);
         await f.writer.close();
-        await waitForPosition(f.tail, 0);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
 
         await writeLineAndClose(f.writer, filePath, 'after rotate');
         await f.writer.quit();

@@ -221,6 +221,25 @@ final class _TailFile implements TailFile {
     await _reopenAndRead();
   }
 
+  Future<void> _handleCreated() async {
+    final raf = _randomAccessFile;
+    // macOS FSEvents keeps the Created flag set on subsequent writes to a
+    // recently created file; treat same-length creates as in-place modifies.
+    if (raf != null && Platform.isMacOS && await _sameFileLength(raf)) {
+      await _handleModify();
+      return;
+    }
+    await _handleReplaced();
+  }
+
+  Future<bool> _sameFileLength(RandomAccessFile raf) async {
+    try {
+      return await _targetFile.length() == await raf.length();
+    } on FileSystemException {
+      return false;
+    }
+  }
+
   Future<void> _handleModify() async {
     final raf = _randomAccessFile;
     if (raf == null) {
@@ -254,7 +273,7 @@ final class _TailFile implements TailFile {
         await _handleRemoved();
       case FileSystemCreateEvent(:final path):
         if (!_matchesTarget(path)) return;
-        await _handleReplaced();
+        await _handleCreated();
       case FileSystemMoveEvent(:final path, :final destination):
         if (_matchesTarget(destination)) {
           await _handleReplaced();

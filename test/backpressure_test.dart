@@ -111,8 +111,8 @@ void main() {
             await f.writer.open(filePath);
             await f.writer.write('abcdefghij\n');
             await f.writer.flush();
-            await done.future.timeout(const Duration(seconds: 2));
             await f.writer.close();
+            await done.future.timeout(const Duration(seconds: 2));
             await f.writer.quit();
           },
         );
