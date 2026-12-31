@@ -114,6 +114,11 @@ final class LoneWriter {
     return _logWriter(nextLine);
   }
 
+  Future<String> rename(String from, String to) {
+    _send(json.encode({'cmd': 'rename', 'from': from, 'to': to}));
+    return _logWriter(nextLine);
+  }
+
   Future<String> write(String string) {
     _send(
       json.encode({
@@ -176,22 +181,22 @@ Future<T> withInterceptedFile<T>(
   required Future<T> Function() body,
 }) {
   final outer = IOOverrides.current ?? _DefaultOverrides();
-  return IOOverrides.runZoned(
-    body,
-    fsWatch: fsWatch,
-    createFile: wrapFile == null
-        ? null
-        : (filePath) {
-            final real = IOOverrides.runWithIOOverrides(
-              () => File(filePath),
-              outer,
-            );
-            if (path.equals(filePath, targetPath)) {
-              return wrapFile(real);
-            }
-            return real;
-          },
-  );
+  File Function(String)? createFile;
+  if (wrapFile != null) {
+    final targetFile = File(targetPath);
+    final resolvedTarget = targetFile.existsSync()
+        ? targetFile.resolveSymbolicLinksSync()
+        : null;
+    createFile = (filePath) {
+      final real = IOOverrides.runWithIOOverrides(() => File(filePath), outer);
+      if (path.equals(filePath, targetPath) ||
+          (resolvedTarget != null && path.equals(filePath, resolvedTarget))) {
+        return wrapFile(real);
+      }
+      return real;
+    };
+  }
+  return IOOverrides.runZoned(body, fsWatch: fsWatch, createFile: createFile);
 }
 
 final class DelegateRaf implements RandomAccessFile {
@@ -239,6 +244,7 @@ final class DelegateRaf implements RandomAccessFile {
 final class InterceptFile implements File {
   final File _inner;
   final Future<bool> Function()? onExists;
+  final Future<RandomAccessFile> Function(File real, FileMode mode)? onOpen;
   final Future<void> Function()? onLengthBeforeReturn;
   final void Function()? onSetPosition;
   final int? maxBytesPerRead;
@@ -246,6 +252,7 @@ final class InterceptFile implements File {
   InterceptFile(
     this._inner, {
     this.onExists,
+    this.onOpen,
     this.onLengthBeforeReturn,
     this.onSetPosition,
     this.maxBytesPerRead,
@@ -253,7 +260,9 @@ final class InterceptFile implements File {
 
   @override
   Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async {
-    final raf = await _inner.open(mode: mode);
+    final raf = onOpen != null
+        ? await onOpen!(_inner, mode)
+        : await _inner.open(mode: mode);
     if (onLengthBeforeReturn == null &&
         onSetPosition == null &&
         maxBytesPerRead == null) {
@@ -271,16 +280,10 @@ final class InterceptFile implements File {
   Future<bool> exists() => onExists != null ? onExists!() : _inner.exists();
 
   @override
-  Stream<FileSystemEvent> watch({
-    int events = FileSystemEvent.all,
-    bool recursive = false,
-  }) => _inner.watch(events: events, recursive: recursive);
+  Future<String> resolveSymbolicLinks() => _inner.resolveSymbolicLinks();
 
   @override
   String get path => _inner.path;
-
-  @override
-  Directory get parent => _inner.parent;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

@@ -45,6 +45,15 @@ void main() async {
           await xFile.delete();
           sendStatus('deleted $xFile');
 
+        case {
+          'cmd': 'rename',
+          'from': final String fromPath,
+          'to': final String toPath,
+        }:
+          final from = File(fromPath);
+          await from.rename(toPath);
+          sendStatus('renamed $from -> $toPath');
+
         case {'cmd': 'write64', 'data': final String encoded}:
           final currentFile = file;
           if (currentFile == null) throw 'must open a file first';
