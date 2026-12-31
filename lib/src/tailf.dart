@@ -88,7 +88,6 @@ final class _TailFile implements TailFile {
 
   late final String _targetPath;
   late final File _targetFile;
-  late final Directory _watchDir;
 
   late final StreamController<Uint8List> _controller =
       StreamController<Uint8List>(
@@ -98,6 +97,8 @@ final class _TailFile implements TailFile {
       );
 
   StreamIterator<FileSystemEvent>? _events;
+  StreamSubscription<FileSystemEvent>? _parentWatch;
+  Future<void>? _cancelEventsFuture;
   Completer<void>? _resume;
   RandomAccessReader? _reader;
   Future<void>? _loopFuture;
@@ -158,10 +159,42 @@ final class _TailFile implements TailFile {
     }
   }
 
-  Future<void> _cancelEvents() async {
+  Future<void> _cancelEvents() {
+    if (_events == null && _parentWatch == null) {
+      return _cancelEventsFuture ?? Future<void>.value();
+    }
+    return _cancelEventsFuture ??= _cancelEventsImpl();
+  }
+
+  Future<void> _cancelEventsImpl() async {
     final events = _events;
     _events = null;
+    final parentWatch = _parentWatch;
+    _parentWatch = null;
     await events?.cancel();
+    await parentWatch?.cancel();
+  }
+
+  // On Windows, dart:io's Directory.watch ignores ReadDirectoryChangesW's
+  // 0-byte readClosed completion when the watched directory is deleted.
+  void _watchParentForRemoval(Directory watchDir) {
+    if (!Platform.isWindows) return;
+    final parentPath = p.dirname(watchDir.path);
+    if (p.equals(parentPath, watchDir.path)) return;
+    try {
+      _parentWatch = Directory(parentPath)
+          .watch(events: FileSystemEvent.delete | FileSystemEvent.move)
+          .listen((event) {
+            final removed = switch (event) {
+              FileSystemDeleteEvent(:final path) ||
+              FileSystemMoveEvent(:final path) => p.equals(path, watchDir.path),
+              _ => false,
+            };
+            if (removed) unawaited(_cancelEvents());
+          }, onError: (_) {});
+    } on FileSystemException {
+      // Best-effort when the grandparent directory is not listable.
+    }
   }
 
   Future<void> _closeFile() async {
@@ -225,14 +258,6 @@ final class _TailFile implements TailFile {
       await _closeFile();
     }
     _position = 0;
-    // Windows DirectoryWatchHandle::IssueReadLocked silently drops re-arm
-    // failures when the parent directory is deleted right after a child file.
-    if (!_closed && !await _watchDir.exists()) {
-      throw FileSystemException(
-        'Directory watcher ended unexpectedly',
-        _watchDir.path,
-      );
-    }
   }
 
   Future<void> _handleReplaced() async {
@@ -345,7 +370,7 @@ final class _TailFile implements TailFile {
       _targetPath = p.normalize(await file.resolveSymbolicLinks());
       if (_closed) return;
       _targetFile = File(_targetPath);
-      final watchDir = _watchDir = Directory(p.dirname(_targetPath));
+      final watchDir = Directory(p.dirname(_targetPath));
 
       final reader = _reader = await _opener.open(_targetFile);
       if (_closed) return;
@@ -364,6 +389,7 @@ final class _TailFile implements TailFile {
       final events = _events = StreamIterator(
         watchDir.watch(events: FileSystemEvent.all),
       );
+      _watchParentForRemoval(watchDir);
       // Subscribe before the initial read so its events are buffered; ignore()
       // keeps an early watcher error from going unhandled if the read throws.
       final firstEvent = events.moveNext()..ignore();
